@@ -442,22 +442,11 @@ function loadMirror() {
       if (DATA.servers.some(s => s.host === sv.host)) return;
       const started = hasPlayed || video.currentTime > 0;
       DATA.servers.unshift(sv);
-      if (started) {
-        if (video.currentTime < 30) {
-          curSrvIdx = 0;
-          renderChips();
-          setServer(0);
-          showHint('وصّلنا الفيلم من مصدره الأصلي ✓');
-        } else {
-          curSrvIdx = curSrvIdx + 1;
-          renderChips();
-          showHint('سيرفر فاصل HD اتضاف — تقدر تختاره من الشريط');
-        }
-      } else {
-        renderChips();
-        setServer(0);
-        showHint('وصّلنا الفيلم من مصدره الأصلي ✓');
-      }
+      curSrvIdx = 0;
+      renderChips();
+      setServer(0);
+      if (started) showHint('بنبدّل للمصدر الأصلي — تشغيل أوضح ✓');
+      else showHint('وصّلنا الفيلم من مصدره الأصلي ✓');
     })
     .catch(() => {});
 }

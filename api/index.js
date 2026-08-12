@@ -318,7 +318,7 @@ const RATING = {{ratingJson}};
 const OVERVIEW = {{overviewJson}};
 let DATA = null, hls = null, curLink = null, hideTimer = null;
 let resumeAt = 0, autoplayNext = false, resumeDone = false, switching = false, scrubbing = false;
-let curSrvIdx = 0, hasPlayed = false;
+let curSrvIdx = 0, hasPlayed = false, lastSeek = 0;
 const failed = new Set();
 const video = document.getElementById('player');
 const box = document.getElementById('box');
@@ -587,6 +587,12 @@ function load(src) {
         return;
       }
       if (data.type === Hls.ErrorTypes.NETWORK_ERROR && data.details === Hls.ErrorDetails.FRAG_LOAD_NETWORK_ERROR) {
+        if (Date.now() - lastSeek < 8000) {
+          hls._fragFails = 0;
+          showHint('المصدر ده مش بيسحب — بننقلك لمصدر تاني ✓');
+          nextTry();
+          return;
+        }
         const k = data.frag && data.frag.url;
         if (k === hls._lastFrag) hls._fragFails = (hls._fragFails || 0) + 1;
         else { hls._fragFails = 1; hls._lastFrag = k; }
@@ -647,6 +653,7 @@ video.addEventListener('canplay', tryResume);
 
 bar.addEventListener('pointerdown', () => { scrubbing = true; });
 bar.addEventListener('input', () => {
+  lastSeek = Date.now();
   if (video.duration) video.currentTime = (bar.value / 100) * video.duration;
   if (scrubbing) bar.style.setProperty('--prog', bar.value + '%');
 });

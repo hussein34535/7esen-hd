@@ -30,7 +30,9 @@ const detailCache = new Map();
 const sitemapCache = new Map();
 const restScanCache = new Map();
 const yearCache = new Map();
+const mirrorCache = new Map();
 const SITEMAP_MS = 30 * 60 * 1000;
+const MIRROR_MS = 30 * 60 * 1000;
 const CACHE_MS = 1800 * 1000;
 const DETAIL_MS = 15 * 60 * 1000;
 const RATE_MAX = 5;
@@ -400,6 +402,7 @@ function boot() {
     DATA = { servers: INIT };
     showLoad(false);
     render();
+    loadMirror();
     return;
   }
   showLoad(true);
@@ -413,6 +416,7 @@ function boot() {
         if (!DATA.servers || !DATA.servers.length) throw new Error('مفيش روابط من أي سيرفر');
         showLoad(false);
         render();
+        loadMirror();
       })
       .catch(e => {
         if (tries < 3 && String(e.message).indexOf('كثيرة') > -1) {
@@ -426,17 +430,53 @@ function boot() {
   })(0);
 }
 
-function render() {
+let mirrorTried = false;
+function loadMirror() {
+  if (mirrorTried) return;
+  mirrorTried = true;
+  fetch('/api/mirror?id=' + encodeURIComponent(VID) + '&title=' + encodeURIComponent(TITLE))
+    .then(r => r.json())
+    .then(j => {
+      const sv = j.server;
+      if (!sv || !sv.links || !sv.links.length) return;
+      if (DATA.servers.some(s => s.host === sv.host)) return;
+      const started = hasPlayed || video.currentTime > 0;
+      DATA.servers.unshift(sv);
+      if (started) {
+        if (video.currentTime < 30) {
+          curSrvIdx = 0;
+          renderChips();
+          setServer(0);
+          showHint('وصّلنا الفيلم من مصدره الأصلي ✓');
+        } else {
+          curSrvIdx = curSrvIdx + 1;
+          renderChips();
+          showHint('سيرفر فاصل HD اتضاف — تقدر تختاره من الشريط');
+        }
+      } else {
+        renderChips();
+        setServer(0);
+        showHint('وصّلنا الفيلم من مصدره الأصلي ✓');
+      }
+    })
+    .catch(() => {});
+}
+
+function renderChips() {
   srvbar.innerHTML = '<span class="lbl">السيرفر:</span>';
   DATA.servers.forEach((s, i) => {
     const b = document.createElement('button');
-    b.className = 'chip srv';
+    b.className = 'chip srv' + (i === curSrvIdx ? ' active' : '');
     b.dataset.i = i;
     b.textContent = String(i + 1);
     b.title = s.name + ' (' + s.links.length + ' روابط)';
     b.addEventListener('click', () => setServer(i));
     srvbar.appendChild(b);
   });
+}
+
+function render() {
+  renderChips();
   stage.style.display = 'block';
   setServer(0);
 }
@@ -1333,17 +1373,33 @@ async function extractMirrorServer(site, title, movieId) {
   throw new Error(lastErr || "فشل الاستخراج");
 }
 
+async function budgeted(items, ms) {
+  const out = new Array(items.length);
+  let done = 0;
+  let settled = false;
+  const finish = () => { if (!settled) { settled = true; } };
+  const t = setTimeout(finish, ms);
+  await new Promise((res) => {
+    items.forEach((p, i) => {
+      Promise.resolve(p)
+        .then((v) => { out[i] = { status: "fulfilled", value: v }; if (++done === items.length) { clearTimeout(t); settled = true; res(); } })
+        .catch((e) => { out[i] = { status: "rejected", reason: e }; if (++done === items.length) { clearTimeout(t); settled = true; res(); } });
+    });
+    const poll = setInterval(() => { if (settled) { clearInterval(poll); res(); } }, 40);
+  });
+  for (let i = 0; i < items.length; i++) if (!out[i]) out[i] = { status: "rejected", reason: new Error("بطيء") };
+  return out;
+}
+
 async function getMovieLinks(movieId, title) {
-  const apiP = extractApiLinks(movieId);
-  const egP = Promise.resolve()
-    .then(() => extractEgydeadServer(title))
-    .catch((e) => ({ err: String((e && e.message) || e) }));
-  const mirP = Promise.resolve()
-    .then(() => extractMirrorServer(MIRROR, title, movieId))
-    .catch((e) => ({ err: String((e && e.message) || e) }));
-  const [apiRes, egRes, mirRes] = await Promise.allSettled([apiP, egP, mirP]);
+  const [apiRes, egRes] = await budgeted(
+    [
+      extractApiLinks(movieId),
+      Promise.resolve().then(() => extractEgydeadServer(title)),
+    ],
+    9500
+  );
   const egVal = egRes.status === "fulfilled" ? egRes.value : { err: String((egRes.reason && egRes.reason.message) || egRes.reason) };
-  const mirVal = mirRes.status === "fulfilled" ? mirRes.value : { err: String((mirRes.reason && mirRes.reason.message) || mirRes.reason) };
   if (apiRes.status === "fulfilled") {
     const servers = apiRes.value.servers;
     const errs = apiRes.value.errs;
@@ -1352,13 +1408,10 @@ async function getMovieLinks(movieId, title) {
       if (mi >= 0) servers.splice(mi + 1, 0, egVal);
       else servers.unshift(egVal);
     } else if (egVal) errs.push("ايجي ديد: " + egVal.err);
-    if (mirVal && !mirVal.err) servers.unshift(mirVal);
-    else if (mirVal) errs.push("فاصل HD: " + mirVal.err);
     return { servers, errs };
   }
   const apiErr = String((apiRes.reason && apiRes.reason.message) || apiRes.reason);
   if (egVal && !egVal.err) return { servers: [egVal], errs: ["API: " + apiErr] };
-  if (mirVal && !mirVal.err) return { servers: [mirVal], errs: ["API: " + apiErr] };
   try {
     const siteLinks = await siteSearch(title);
     const pageUrl = siteLinks[0] || SITE + "/?p=" + movieId;
@@ -1372,6 +1425,15 @@ async function getMovieLinks(movieId, title) {
   } catch (e) {
     throw new Error("API: " + apiErr + " | site: " + String(e.message || e));
   }
+}
+
+async function mirrorHandler(movieId, title) {
+  const c = mirrorCache.get(movieId);
+  if (c && Date.now() - c.ts < MIRROR_MS) return c.server;
+  const v = await extractMirrorServer(MIRROR, title, movieId);
+  if (!v || v.err) throw new Error((v && v.err) || "لا روابط");
+  mirrorCache.set(movieId, { ts: Date.now(), server: v });
+  return v;
 }
 
 function rateLimited(ip) {
@@ -1459,6 +1521,21 @@ app.get(["/api/extract", "/api/watch"], async (req, res) => {
   try {
     const got = await linksHandler(movieId, title);
     res.json(watchJson(got));
+  } catch (e) {
+    res.status(502).json({ error: String(e.message || e) });
+  }
+});
+
+app.get("/api/mirror", async (req, res) => {
+  const movieId = String(req.query.id || "");
+  const title = String(req.query.title || "");
+  if (!movieId) return res.status(400).json({ error: "id مطلوب" });
+  const ip = (req.headers["x-forwarded-for"] || req.ip || "?").split(",")[0].trim();
+  if (rateLimited(ip)) return res.status(429).json({ error: "تم إرسال طلبات كثيرة، انتظر دقيقة" });
+  res.set("Cache-Control", "no-store, max-age=0");
+  try {
+    const server = await mirrorHandler(movieId, title);
+    res.json({ server });
   } catch (e) {
     res.status(502).json({ error: String(e.message || e) });
   }

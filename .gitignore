@@ -4,3 +4,4 @@ code.txt
 *.log
 
 .vercel
+.env*

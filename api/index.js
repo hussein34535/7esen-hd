@@ -1,6 +1,6 @@
 const express = require("express");
 const { makeToken, resolveToken, resolveTokenFull } = require("../lib/tokens");
-const { extractFromPage, resolvePlayerM3u8, extractFromEgydead } = require("../lib/extractor");
+const { extractFromPage, resolvePlayerM3u8, extractFromEgydead, extractStmrubyMaster, extractM3u8 } = require("../lib/extractor");
 
 const CODE = process.env.FHD_CODE || "";
 const API = process.env.FHD_API || "https://fashd.com/faselhd15/public/api/";
@@ -15,6 +15,7 @@ const BACKUPS = (process.env.FHD_BACKUPS || [
 ].join(",")).split(",").map((s) => s.trim()).filter(Boolean);
 const SITE = process.env.FHD_SITE || "https://web8818x.faselhdx.life";
 const EGYDEAD = process.env.EGYDEAD_SITE || "https://tv10.egydead.live";
+const MIRROR = process.env.FHD_MIRROR || "https://web81118x.faselhdx.life";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36";
 const HEADERS = { "User-Agent": UA, "Accept-Language": "ar,en;q=0.9" };
 const CDN_HEADERS = { ...HEADERS, Referer: SITE + "/", Origin: SITE };
@@ -26,6 +27,8 @@ const cache = new Map();
 const rl = new Map();
 const tokCache = new Map();
 const detailCache = new Map();
+const sitemapCache = new Map();
+const SITEMAP_MS = 30 * 60 * 1000;
 const CACHE_MS = 1800 * 1000;
 const DETAIL_MS = 15 * 60 * 1000;
 const RATE_MAX = 5;
@@ -643,7 +646,8 @@ const SERVER_NAMES = {
   "hrrejgh.com/wecima15": "وي سيما",
   "3echk.com/mortadha": "مرتضى",
   "7odaeg.com/v2": "7odaeg",
-  "abcdef.flech.tn/egybestantojdid": "EgyBest جديد"
+  "abcdef.flech.tn/egybestantojdid": "EgyBest جديد",
+  "web81118x.faselhdx.life": "فاصل HD"
 };
 
 function serverName(base) { return SERVER_NAMES[serverKey(base)] || serverKey(base) || host(base); }
@@ -830,6 +834,31 @@ function egTagOfWidth(w) {
   return { tag: "360", label: "360p" };
 }
 
+function pickVariant(text, baseUrl, tag, width) {
+  const variants = [];
+  let cur = 0;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith("#EXT-X-STREAM-INF")) {
+      const wm = line.match(/RESOLUTION=(\d+)x(\d+)/);
+      cur = wm ? parseInt(wm[1], 10) : 0;
+    } else if (line.trim() && !line.startsWith("#") && cur) {
+      variants.push({ url: new URL(line.trim(), baseUrl).toString(), w: cur });
+      cur = 0;
+    }
+  }
+  if (!variants.length) return null;
+  variants.sort((a, b) => b.w - a.w);
+  if (width) {
+    const ex = variants.find((v) => v.w === width);
+    if (ex) return ex;
+  }
+  if (tag) {
+    const tg = variants.find((v) => egTagOfWidth(v.w).tag === tag);
+    if (tg) return tg;
+  }
+  return variants[0];
+}
+
 async function extractEgydeadServer(title) {
   const q = encodeURIComponent(String(title || "").trim());
   if (!q) throw new Error("بلا عنوان");
@@ -848,18 +877,19 @@ async function extractEgydeadServer(title) {
       return false;
     }
   });
-  if (!pageUrls.length) throw new Error("لا نتيجة");
+if (!pageUrls.length) throw new Error("لا نتيجة");
   let got = null;
+  let pageUrl = "";
   for (const u of pageUrls) {
+    pageUrl = u;
     try {
       const g = await extractFromEgydead(u);
       if (g) { got = g; break; }
     } catch {
-      /* jرب الصفحة التالية */
+      /* جرّب الصفحة التالية */
     }
   }
   if (!got) throw new Error("لا سيرفرات في الصفحة");
-  const hd = { "User-Agent": UA, Referer: got.embed, Origin: new URL(got.embed).origin };
   const mr = await fetch(got.master, {
     headers: { "User-Agent": UA, Referer: got.embed, Origin: new URL(got.embed).origin },
     signal: AbortSignal.timeout(15000),
@@ -885,12 +915,144 @@ async function extractEgydeadServer(title) {
       const { tag, label } = egTagOfWidth(v.w);
       if (seen.has(tag)) continue;
       seen.add(tag);
-      entries.push({ url: "/s/" + makeToken(v.url, hd), tag, label });
+      entries.push({ url: "/s/" + makeToken(got.embed, { "User-Agent": UA, _eg: 1, _tag: tag, _w: v.w, _ref: pageUrl }), tag, label });
       if (entries.length >= 4) break;
     }
     return { host: "egydead", name: "ايجي ديد", links: entries };
   }
-  return { host: "egydead", name: "ايجي ديد", links: [{ url: "/s/" + makeToken(got.master, hd), tag: "auto", label: "تلقائي" }] };
+  return { host: "egydead", name: "ايجي ديد", links: [{ url: "/s/" + makeToken(got.embed, { "User-Agent": UA, _eg: 1, _ref: pageUrl }), tag: "auto", label: "تلقائي" }] };
+}
+
+async function findMirrorMovieUrl(origin, title) {
+  const STOP = new Set(["of", "the", "a", "an", "and", "in", "el", "al", "fe", "في", "ال", "من", "لي"]);
+  const words = String(title || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, " ")
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !STOP.has(w));
+  if (!words.length) return { why: "عنوان فارغ" };
+  const slugRe = new RegExp(words.join("[\\s_-]+"), "i");
+  const lenientRe = new RegExp("^" + words[0] + "[\\s_-]+(?:[^\\s_-]+[\\s_-]+){0,3}" + words[words.length - 1] + "(?:[\\s_-]|$)", "i");
+  const matcher = (u) => slugRe.test(u) || lenientRe.test(decodeURIComponent(u).split("/").pop());
+  const cached = sitemapCache.get(origin);
+  if (!cached || Date.now() - cached.ts > SITEMAP_MS) {
+    let files = [];
+    for (const attempt of [1, 2, 3]) {
+      try {
+        const si = await fetch(origin + "/sitemap_index.xml", { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(10000) });
+        if (si.ok) {
+          const index = await si.text();
+          files = [...index.matchAll(/<loc>([^<]+?\.xml)<\/loc>/g)]
+            .map((m) => m[1])
+            .filter((u) => /movies-sitemap\d+\.xml$|dubbed-movies|asian-movies|anime-movies/.test(u))
+            .slice(0, 15);
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 1500 * attempt));
+      } catch {
+        await new Promise((r) => setTimeout(r, 1500 * attempt));
+      }
+    }
+    if (!files.length) {
+      for (let i = 1; i <= 15; i++) files.push(origin + "/movies-sitemap" + i + ".xml");
+      files.push(origin + "/dubbed-movies-sitemap.xml");
+      files.push(origin + "/anime-movies-sitemap.xml");
+    }
+    if (!files.length) return { why: "index فشل" };
+    sitemapCache.set(origin, { ts: Date.now(), files, bodies: new Map() });
+  }
+  const box = sitemapCache.get(origin);
+  const started = Date.now();
+  for (let i = 0; i < box.files.length; i += 4) {
+    if (Date.now() - started > 30000) return { why: "مهلة المسح" };
+    const chunk = box.files.slice(i, i + 4);
+    const chunkTexts = await Promise.all(
+      chunk.map(async (f) => {
+        if (box.bodies.has(f)) return box.bodies.get(f);
+        try {
+          const r = await fetch(f, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(12000) });
+          if (!r.ok) return "";
+          const t = await r.text();
+          box.bodies.set(f, t);
+          return t;
+        } catch {
+          return "";
+        }
+      })
+    );
+    for (const t of chunkTexts) {
+      const hit = [...t.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]).find(matcher);
+      if (hit) return { url: hit };
+    }
+  }
+  return { why: "لا تطابق في " + box.files.length + " ملفات" };
+}
+
+async function extractMirrorServer(site, title) {
+  const q = String(title || "").trim();
+  if (!q) throw new Error("بلا عنوان");
+  const origins = [site];
+  if (SITE !== site) origins.push(SITE);
+  let lastErr = "";
+  for (const origin of origins) {
+    try {
+      let pageUrl = null;
+      try {
+        const sr = await fetch(origin + "/?s=" + encodeURIComponent(q), { headers: HEADERS, signal: AbortSignal.timeout(12000) });
+        if (sr.ok) {
+          const text = await sr.text();
+          const links = [...new Set([...text.matchAll(/href="([^"]*\/movies\/[^"]*)"/g)].map((m) => m[1].split("&")[0]))];
+          if (links.length) pageUrl = links[0].startsWith("http") ? links[0] : origin + links[0];
+        }
+      } catch { /* جرّب الاستدلال */ }
+      if (!pageUrl) {
+        try {
+          const r = await fetch(origin + "/?rest_route=/wp/v2/search&search=" + encodeURIComponent(q) + "&subtype=tvepisodes&type=tvepisodes", { headers: HEADERS, signal: AbortSignal.timeout(12000) });
+          if (r.ok) {
+            const j = await r.json().catch(() => []);
+            const hits = (Array.isArray(j) ? j : []).filter((x) => /movies\//.test(x.url || ""));
+            if (hits.length) pageUrl = hits[0].url;
+          }
+        } catch { /* جرّب خريطة الموقع */ }
+      }
+      if (!pageUrl) pageUrl = await findMirrorMovieUrl(origin, q);
+      if (!pageUrl || pageUrl.why) {
+        lastErr = "لا نتيجة في " + origin + (pageUrl && pageUrl.why ? " (" + pageUrl.why + ")" : "");
+        continue;
+      }
+      if (typeof pageUrl !== "string") pageUrl = pageUrl.url;
+      const mp = await fetch(pageUrl, { headers: { "User-Agent": UA, Referer: origin + "/" }, signal: AbortSignal.timeout(15000) });
+      if (!mp.ok) { lastErr = "صفحة الفيلم " + mp.status; continue; }
+      const mHtml = await mp.text();
+      const tokM = mHtml.match(/player_token=([A-Za-z0-9_\-\.]+)/);
+      if (!tokM) { lastErr = "لا توكن في الصفحة"; continue; }
+      const vp = await fetch(origin + "/video_player?player_token=" + tokM[1], {
+        headers: { "User-Agent": UA, Referer: pageUrl },
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!vp.ok) { lastErr = "المشغل " + vp.status; continue; }
+      const urls = extractM3u8(await vp.text());
+      if (!urls.length) { lastErr = "لا روابط في المشغل"; continue; }
+      const entries = [];
+      const seen = new Set();
+      for (const u of urls) {
+        const tag = u.includes("master") ? "master" : u.includes("1080") ? "1080" : u.includes("720") ? "720" : u.includes("480") ? "480" : "360";
+        if (seen.has(tag)) continue;
+        seen.add(tag);
+        const tok = makeToken(u, { "User-Agent": UA, Referer: origin + "/", Origin: origin });
+        if (await verifyM3u8(resolveToken(tok), { Referer: origin + "/", Origin: origin })) {
+          entries.push({ url: "/s/" + tok, tag, label: tag === "master" ? "جودة تلقائية (master)" : tag + "p" });
+        }
+      }
+      if (!entries.length) { lastErr = "لا روابط صالحة"; continue; }
+      return { host: serverKey(site), name: serverName(site), links: entries };
+    } catch (e) {
+      lastErr = String((e && e.message) || e);
+    }
+  }
+  throw new Error(lastErr || "فشل الاستخراج");
 }
 
 async function getMovieLinks(movieId, title) {
@@ -898,8 +1060,12 @@ async function getMovieLinks(movieId, title) {
   const egP = Promise.resolve()
     .then(() => extractEgydeadServer(title))
     .catch((e) => ({ err: String((e && e.message) || e) }));
-  const [apiRes, egRes] = await Promise.allSettled([apiP, egP]);
+  const mirP = Promise.resolve()
+    .then(() => extractMirrorServer(MIRROR, title))
+    .catch((e) => ({ err: String((e && e.message) || e) }));
+  const [apiRes, egRes, mirRes] = await Promise.allSettled([apiP, egP, mirP]);
   const egVal = egRes.status === "fulfilled" ? egRes.value : { err: String((egRes.reason && egRes.reason.message) || egRes.reason) };
+  const mirVal = mirRes.status === "fulfilled" ? mirRes.value : { err: String((mirRes.reason && mirRes.reason.message) || mirRes.reason) };
   if (apiRes.status === "fulfilled") {
     const servers = apiRes.value.servers;
     const errs = apiRes.value.errs;
@@ -908,10 +1074,13 @@ async function getMovieLinks(movieId, title) {
       if (mi >= 0) servers.splice(mi + 1, 0, egVal);
       else servers.unshift(egVal);
     } else if (egVal) errs.push("ايجي ديد: " + egVal.err);
+    if (mirVal && !mirVal.err) servers.push(mirVal);
+    else if (mirVal) errs.push("فاصل HD: " + mirVal.err);
     return { servers, errs };
   }
   const apiErr = String((apiRes.reason && apiRes.reason.message) || apiRes.reason);
   if (egVal && !egVal.err) return { servers: [egVal], errs: ["API: " + apiErr] };
+  if (mirVal && !mirVal.err) return { servers: [mirVal], errs: ["API: " + apiErr] };
   try {
     const siteLinks = await siteSearch(title);
     const pageUrl = siteLinks[0] || SITE + "/?p=" + movieId;
@@ -982,9 +1151,12 @@ async function linksHandler(movieId, title) {
   const merged = mergeServers(got.servers);
   const boxServers = [];
   const eg = got.servers.find((s) => s.host === "egydead");
+  const mir = got.servers.find((s) => s.host === serverKey(MIRROR));
   if (merged) boxServers.push(merged);
   if (eg) boxServers.push(eg);
+  if (mir) boxServers.push(mir);
   const box = { ts: Date.now(), servers: boxServers, errs: got.errs || [] };
+  if (process.env.EXTRACT_DEBUG) console.log("[watch] errs:", JSON.stringify(box.errs));
   cache.set(movieId, box);
   return box;
 }
@@ -993,7 +1165,8 @@ function watchJson(got) {
   return {
     servers: got.servers,
     links: got.servers[0] ? got.servers[0].links : [],
-    server: got.servers[0] ? got.servers[0].name : ""
+    server: got.servers[0] ? got.servers[0].name : "",
+    errs: (got.errs || []).slice(0, 5)
   };
 }
 
@@ -1003,6 +1176,7 @@ app.get(["/api/extract", "/api/watch"], async (req, res) => {
   if (!movieId) return res.status(400).json({ error: "id مطلوب" });
   const ip = (req.headers["x-forwarded-for"] || req.ip || "?").split(",")[0].trim();
   if (rateLimited(ip)) return res.status(429).json({ error: "تم إرسال طلبات كثيرة، انتظر دقيقة" });
+  res.set("Cache-Control", "no-store, max-age=0");
 
   try {
     const got = await linksHandler(movieId, title);
@@ -1016,52 +1190,74 @@ app.get("/s/:token", async (req, res) => {
   const full = resolveTokenFull(req.params.token);
   if (!full) return res.status(404).end();
   const { url, headers } = full;
-  const hdrs = stripLang(headers || CDN_HEADERS);
+  const h0 = headers || {};
+  const eg = h0._eg === 1 || h0._eg === "1";
+  const tag = h0._tag;
+  const width = parseInt(h0._w, 10) || 0;
+  const ref = h0._ref;
+  const ua = h0["User-Agent"] || UA;
+  const hdrs = stripLang(h0["User-Agent"] || h0._embed || h0._eg ? { ...h0 } : { ...CDN_HEADERS });
   delete hdrs._embed;
   delete hdrs._tag;
-  let candidates = [url];
-  if (headers && headers._embed) {
-    try {
-      const { urls, cookies } = await resolveEmbed(url, { ua: hdrs["User-Agent"] });
-      if (cookies) hdrs.Cookie = cookies;
-      hdrs.Referer = url;
-      candidates = urls.length ? urls : [url];
-    } catch {
-      return res.status(502).end();
+  delete hdrs._eg;
+  delete hdrs._ref;
+  delete hdrs._w;
+  try {
+    let src = url;
+    let fh = hdrs;
+    if (eg) {
+      const er = await fetch(src, { headers: { "User-Agent": ua, Referer: ref || src }, signal: AbortSignal.timeout(20000) });
+      if (!er.ok) return res.status(502).end();
+      const master = extractStmrubyMaster(await er.text());
+      if (!master) return res.status(502).end();
+      src = master;
+      const origin = new URL(src).origin;
+      fh = { "User-Agent": ua, Referer: origin + "/", Origin: origin };
+    } else if (h0._embed) {
+      const re = await resolveEmbed(src, { ua });
+      if (!re.urls.length) return res.status(502).end();
+      if (re.cookies) hdrs.Cookie = re.cookies;
+      hdrs.Referer = src;
+      src = re.urls[0];
     }
-  }
-  let r = null;
-  for (const u of candidates) {
-    try {
-      const rr = await fetch(u, { headers: hdrs, signal: AbortSignal.timeout(30000) });
-      if (!rr.ok) continue;
-      r = rr;
-      break;
-    } catch {
-      continue;
+    let r = await fetch(src, { headers: fh, signal: AbortSignal.timeout(30000) });
+    if (!r.ok) return res.status(502).end();
+    let body = Buffer.from(await r.arrayBuffer());
+    const ct = r.headers.get("content-type") || "";
+    const isPlaylist = body.subarray(0, 7).toString() === "#EXTM3U" || String(r.url).includes("m3u8") || ct.includes("mpegurl") || ct.includes("playlist");
+    if (isPlaylist) {
+      let text = body.toString("utf8");
+      if (text.includes("#EXT-X-STREAM-INF")) {
+        const picked = pickVariant(text, r.url, tag, width);
+        if (picked) {
+          const vr = await fetch(picked.url, { headers: fh, signal: AbortSignal.timeout(30000) });
+          if (!vr.ok) return res.status(502).end();
+          r = vr;
+          text = Buffer.from(await vr.arrayBuffer()).toString("utf8");
+        }
+      }
+      const origin = new URL(r.url).origin;
+      const segHdrs = { "User-Agent": ua, Referer: origin + "/", Origin: origin };
+      if (hdrs.Cookie) segHdrs.Cookie = hdrs.Cookie;
+      const lines = text.split(/\r?\n/).map((line) => {
+        if (line.startsWith("#") || !line.trim()) return line;
+        const abs = new URL(line.trim(), r.url).toString();
+        const direct = new URL(abs).hostname.includes("acek-cdn.com");
+        if (!direct) return "/s/" + makeToken(abs, segHdrs);
+        return abs;
+      });
+      res.set("Content-Type", "application/vnd.apple.mpegurl");
+      res.set("Access-Control-Allow-Origin", "*");
+      res.set("Cache-Control", "no-cache");
+      return res.send(lines.join("\n"));
     }
-  }
-  if (!r) return res.status(502).end();
-  const body = Buffer.from(await r.arrayBuffer());
-  const ct = r.headers.get("content-type") || "";
-
-  const isPlaylist = body.subarray(0, 7).toString() === "#EXTM3U" || String(r.url).includes("m3u8") || ct.includes("mpegurl") || ct.includes("playlist");
-  if (isPlaylist) {
-    const text = body.toString("utf8");
-    const lines = text.split(/\r?\n/).map((line) => {
-      if (line.startsWith("#") || !line.trim()) return line;
-      return new URL(line.trim(), r.url).toString();
-    });
-    res.set("Content-Type", "application/vnd.apple.mpegurl");
+    res.set("Content-Type", String(r.url).includes(".ts") ? "video/mp2t" : ct || "application/octet-stream");
     res.set("Access-Control-Allow-Origin", "*");
     res.set("Cache-Control", "no-cache");
-    return res.send(lines.join("\n"));
+    return res.send(body);
+  } catch (e) {
+    return res.status(502).end();
   }
-
-  res.set("Content-Type", String(r.url).includes(".ts") ? "video/mp2t" : ct || "application/octet-stream");
-  res.set("Access-Control-Allow-Origin", "*");
-  res.set("Cache-Control", "no-cache");
-  res.send(body);
 });
 
 app.get("/watch", (req, res) => {
@@ -1071,6 +1267,7 @@ app.get("/watch", (req, res) => {
   const init = cached && Date.now() - cached.ts < CACHE_MS && cached.servers.length
     ? JSON.stringify(cached.servers)
     : "null";
+  res.set("Cache-Control", "no-store, max-age=0");
   res.set("Content-Type", "text/html; charset=utf-8").send(
     WATCH_HTML
       .replace("{{title}}", title.replace(/</g, "&lt;"))

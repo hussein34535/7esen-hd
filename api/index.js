@@ -15,7 +15,7 @@ const BACKUPS = (process.env.FHD_BACKUPS || [
 ].join(",")).split(",").map((s) => s.trim()).filter(Boolean);
 const SITE = process.env.FHD_SITE || "https://web8818x.faselhdx.life";
 const EGYDEAD = process.env.EGYDEAD_SITE || "https://tv10.egydead.live";
-const MIRROR = process.env.FHD_MIRROR || "https://web81118x.faselhdx.life";
+const MIRROR = process.env.FHD_MIRROR || "https://web81212x.faselhdx.life";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36";
 const HEADERS = { "User-Agent": UA, "Accept-Language": "ar,en;q=0.9" };
 const CDN_HEADERS = { ...HEADERS, Referer: SITE + "/", Origin: SITE };
@@ -925,23 +925,48 @@ if (!pageUrls.length) throw new Error("لا نتيجة");
   return { host: "egydead", name: "ايجي ديد", links: [{ url: "/s/" + makeToken(got.embed, { "User-Agent": UA, _eg: 1, _ref: pageUrl }), tag: "auto", label: "تلقائي" }] };
 }
 
-async function movieYear(movieId) {
-  if (!movieId) return "";
-  const c = yearCache.get(movieId);
+async function movieYear(movieId, title) {
+  if (!movieId && !title) return "";
+  const key = String(movieId || "") + "|" + String(title || "");
+  const c = yearCache.get(key);
   if (c && Date.now() - c.ts < 24 * 3600 * 1000) return c.y;
   let y = "";
+  const pick = (m) => String((m && m.release_date) || "").slice(0, 4);
   try {
-    const { results } = await apiSearch(String(movieId));
-    const m = (results || []).find((x) => String(x.id) === String(movieId)) || results[0];
-    y = String((m && m.release_date) || "").slice(0, 4);
+    if (title) {
+      const { results } = await apiSearch(title);
+      y = pick((results || []).find((x) => String(x.id) === String(movieId)) || results[0]);
+    }
+    if (!y && movieId) {
+      const { results } = await apiSearch(String(movieId));
+      y = pick((results || []).find((x) => String(x.id) === String(movieId)) || results[0]);
+    }
   } catch {
     y = "";
   }
-  yearCache.set(movieId, { ts: Date.now(), y });
+  yearCache.set(key, { ts: Date.now(), y });
   return y;
 }
 
+async function fetchViaJina(url) {
+  try {
+    const r = await fetch("https://r.jina.ai/" + url, {
+      headers: { "X-Return-Format": "html", "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(25000),
+    });
+    if (!r.ok) return "";
+    return await r.text();
+  } catch {
+    return "";
+  }
+}
+
 async function findMirrorMovieUrl(origin, title, year) {
+  const base = await scanForWords(origin, title, year);
+  return base;
+}
+
+async function scanForWords(origin, title, year) {
   const STOP = new Set(["of", "the", "a", "an", "and", "in", "el", "al", "fe", "في", "ال", "من", "لي"]);
   const words = String(title || "")
     .trim()
@@ -954,6 +979,14 @@ async function findMirrorMovieUrl(origin, title, year) {
   if (!words.length) return { why: "عنوان فارغ" };
   const slugRe = new RegExp(words.join("[\\s_-]+"), "i");
   const lenientRe = new RegExp("^" + words[0] + "[\\s_-]+(?:[^\\s_-]+[\\s_-]+){0,3}" + words[words.length - 1] + "(?:[\\s_-]|$)", "i");
+  const unit = (d) => decodeURIComponent(d).split(/[\s_-]+/).map((t) => t.toLowerCase());
+  const matchFn = (dec) => {
+    const toks = unit(dec);
+    const all = words.every((w) => toks.includes(w.toLowerCase()));
+    if (all) return "strict";
+    if (toks.includes(words[0].toLowerCase()) && toks.includes(words[words.length - 1].toLowerCase())) return "lenient";
+    return "";
+  };
   const cached = sitemapCache.get(origin);
   if (!cached || Date.now() - cached.ts > SITEMAP_MS) {
     let files = [];
@@ -984,16 +1017,26 @@ async function findMirrorMovieUrl(origin, title, year) {
   const box = sitemapCache.get(origin);
   const started = Date.now();
   const hits = [];
+  let bodiesOk = 0;
+  let samples = [];
   for (let i = 0; i < box.files.length; i += 4) {
     if (Date.now() - started > 30000) break;
     const chunk = box.files.slice(i, i + 4);
     const chunkTexts = await Promise.all(
       chunk.map(async (f) => {
-        if (box.bodies.has(f)) return box.bodies.get(f);
+        if (box.bodies.has(f)) { bodiesOk++; return box.bodies.get(f); }
         try {
-          const r = await fetch(f, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(12000) });
-          if (!r.ok) return "";
+          const r = await fetch(f, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(15000) });
+          if (!r.ok) {
+            await new Promise((r2) => setTimeout(r2, 3000));
+            try {
+              const r2 = await fetch(f, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(15000) });
+              if (r2.ok) { const t2 = await r2.text(); bodiesOk++; box.bodies.set(f, t2); return t2; }
+            } catch { /* ثم jina */ }
+            return fetchViaJina(f).then((t) => (t ? (bodiesOk++, box.bodies.set(f, t), t) : ""));
+          }
           const t = await r.text();
+          bodiesOk++;
           box.bodies.set(f, t);
           return t;
         } catch {
@@ -1002,27 +1045,45 @@ async function findMirrorMovieUrl(origin, title, year) {
       })
     );
     for (const t of chunkTexts) {
-      for (const u of [...t.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1])) {
+      const locs = [...t.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]).concat(
+        [...t.matchAll(/<a[^>]+href="([^"]+)"/g)].map((m) => m[1])
+      ).filter((u) => /^https?:/.test(u));
+      for (const u of new Set(locs)) {
+        if (samples.length < 6) samples.push(decodeURIComponent(u.split("/").pop()));
         const dec = decodeURIComponent(u).split("/").pop();
-        if (!slugRe.test(dec) && !lenientRe.test(dec)) continue;
+        const kind = matchFn(dec);
+        if (!kind) continue;
         const ym = dec.match(/(?:^|[\s_-])(1[89]\d\d|20\d\d)(?:[\s_-]|$)/);
-        hits.push({ url: u, strict: slugRe.test(dec), year: ym ? +ym[1] : 0 });
+        hits.push({ url: u, strict: kind === "strict", year: ym ? +ym[1] : 0 });
       }
     }
   }
   hits.sort((a, b) => (b.strict - a.strict) || (b.year - a.year) || 0);
   if (hits.length) return { url: hits[0].url };
-  const restHit = await restMovieScan(origin, slugRe, lenientRe, words);
+  const restHit = await restMovieScan(origin, words);
   if (restHit) return { url: restHit };
-  return { why: "لا تطابق في " + box.files.length + " ملفات" };
+  const dbg = { words, samples, hitCount: hits.length };
+  const noYearWords = words.filter((w) => !/^\d{4}$/.test(w));
+  if (noYearWords.length !== words.length) {
+    const alt = await scanForWords(origin, noYearWords.join(" "), "");
+    if (alt && alt.url) return alt;
+  }
+  return { why: bodiesOk ? "لا تطابق (" + bodiesOk + "/" + box.files.length + ")" : "الملفات محجوبة", dbg };
 }
 
-async function restMovieScan(origin, slugRe, lenientRe, words) {
+async function restMovieScan(origin, words) {
   const key = origin + "|" + words.join(" ");
   if (restScanCache.has(key) && Date.now() - restScanCache.get(key).ts < 6 * 3600 * 1000) {
     const c = restScanCache.get(key);
     return c.url || null;
   }
+  const matchFn = (dec) => {
+    const toks = decodeURIComponent(dec).split(/[\s_-]+/).map((t) => t.toLowerCase());
+    const all = words.every((w) => toks.includes(w.toLowerCase()));
+    if (all) return "strict";
+    if (toks.includes(words[0].toLowerCase()) && toks.includes(words[words.length - 1].toLowerCase())) return "lenient";
+    return "";
+  };
   const started = Date.now();
   const hits = [];
   for (let p = 1; p <= 40; p++) {
@@ -1037,9 +1098,10 @@ async function restMovieScan(origin, slugRe, lenientRe, words) {
       if (!Array.isArray(arr) || !arr.length) break;
       for (const it of arr) {
         const dec = decodeURIComponent(it.slug || "");
-        if (!slugRe.test(dec) && !lenientRe.test(dec)) continue;
+        const kind = matchFn(dec);
+        if (!kind) continue;
         const ym = dec.match(/(?:^|[\s_-])(1[89]\d\d|20\d\d)(?:[\s_-]|$)/);
-        hits.push({ url: origin + "/movies/" + it.slug + "/", strict: slugRe.test(dec), year: ym ? +ym[1] : 0 });
+        hits.push({ url: origin + "/movies/" + it.slug + "/", strict: kind === "strict", year: ym ? +ym[1] : 0 });
       }
       if (hits.length) break;
     } catch {
@@ -1053,11 +1115,66 @@ async function restMovieScan(origin, slugRe, lenientRe, words) {
   return url;
 }
 
+const vm = require("vm");
+
+async function execPlayerScript(vpHtml) {
+  const scripts = [...vpHtml.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  const cand = scripts.find((s) => /jwplayer/.test(s)) || scripts.find((s) => /m3u8/.test(s));
+  if (!cand) return [];
+  const captured = [];
+  const noop = () => {};
+  const playerStub = () =>
+    new Proxy(
+      {},
+      {
+        get: (t, p) =>
+          p === "setup"
+            ? (cfg) => {
+                const f = cfg.file || (cfg.sources && cfg.sources[0] && cfg.sources[0].file) || (cfg.playlist && cfg.playlist[0] && cfg.playlist[0].sources && cfg.playlist[0].sources[0] && cfg.playlist[0].sources[0].file);
+                if (f) captured.push(f);
+              }
+            : noop,
+      }
+    );
+  const sandbox = {
+    jwplayer: playerStub,
+    document: {
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ setAttribute: noop, style: {}, appendChild: noop, remove: noop }),
+      readyState: "complete",
+      addEventListener: noop,
+      cookie: "",
+    },
+    navigator: { userAgent: UA, language: "ar", platform: "Win32" },
+    localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
+    sessionStorage: { getItem: () => null, setItem: noop },
+    Cookies: { get: () => undefined },
+    $: playerStub,
+    jQuery: playerStub,
+    console: { log: noop, warn: noop, error: noop },
+    setTimeout: noop,
+    clearTimeout: noop,
+  };
+  sandbox.window = sandbox;
+  try {
+    vm.createContext(sandbox);
+    vm.runInContext(cand, sandbox, { timeout: 6000 });
+  } catch {
+    /* اكتمل الالتقاط أو لا */
+  }
+  return [...new Set(captured)];
+}
+
 async function extractMirrorServer(site, title, movieId) {
   const q = String(title || "").trim();
   if (!q) throw new Error("بلا عنوان");
   const origins = [site];
   if (SITE !== site) origins.push(SITE);
+  if (site !== "https://web81212x.faselhdx.life") origins.push("https://web81212x.faselhdx.life");
+  if (site !== "https://web81118x.faselhdx.life") origins.push("https://web81118x.faselhdx.life");
+  if (site !== "https://web8818x.faselhdx.life") origins.push("https://web8818x.faselhdx.life");
   let lastErr = "";
   for (const origin of origins) {
     try {
@@ -1080,9 +1197,9 @@ async function extractMirrorServer(site, title, movieId) {
           }
         } catch { /* جرّب خريطة الموقع */ }
       }
-      if (!pageUrl) pageUrl = await findMirrorMovieUrl(origin, q, await movieYear(movieId));
+      if (!pageUrl) pageUrl = await findMirrorMovieUrl(origin, q, await movieYear(movieId, q));
       if (!pageUrl || pageUrl.why) {
-        lastErr = "لا نتيجة في " + origin + (pageUrl && pageUrl.why ? " (" + pageUrl.why + ")" : "");
+        lastErr = "لا نتيجة في " + origin + (pageUrl && pageUrl.why ? " (" + pageUrl.why + ")" : "") + (pageUrl && pageUrl.dbg ? " DBG:" + JSON.stringify(pageUrl.dbg).slice(0, 500) : "");
         continue;
       }
       if (typeof pageUrl !== "string") pageUrl = pageUrl.url;
@@ -1103,14 +1220,21 @@ async function extractMirrorServer(site, title, movieId) {
           }
         } catch { /* جرّب النطاق التالي */ }
       }
+      if (!tokM) {
+        const jh = await fetchViaJina(pageUrl);
+        tokM = jh.match(/player_token=([A-Za-z0-9_\-\.]+)/);
+        if (tokM) mHtml = jh;
+      }
       if (!mHtml) { lastErr = "صفحة الفيلم محجوبة"; continue; }
       if (!tokM) { lastErr = "لا توكن في الصفحة"; continue; }
+      let vpHtml = "";
       const vp = await fetch(origin + "/video_player?player_token=" + tokM[1], {
         headers: { "User-Agent": UA, Referer: pageUrl },
         signal: AbortSignal.timeout(20000),
       });
-      if (!vp.ok) { lastErr = "المشغل " + vp.status; continue; }
-      const urls = extractM3u8(await vp.text());
+      if (vp.ok) vpHtml = await vp.text();
+      if (!vpHtml) vpHtml = await fetchViaJina(origin + "/video_player?player_token=" + tokM[1]);
+      const urls = [...new Set([...(await execPlayerScript(vpHtml)), ...extractM3u8(vpHtml)])];
       if (!urls.length) { lastErr = "لا روابط في المشغل"; continue; }
       const entries = [];
       const seen = new Set();

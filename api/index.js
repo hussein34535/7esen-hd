@@ -28,6 +28,8 @@ const rl = new Map();
 const tokCache = new Map();
 const detailCache = new Map();
 const sitemapCache = new Map();
+const restScanCache = new Map();
+const yearCache = new Map();
 const SITEMAP_MS = 30 * 60 * 1000;
 const CACHE_MS = 1800 * 1000;
 const DETAIL_MS = 15 * 60 * 1000;
@@ -923,7 +925,23 @@ if (!pageUrls.length) throw new Error("لا نتيجة");
   return { host: "egydead", name: "ايجي ديد", links: [{ url: "/s/" + makeToken(got.embed, { "User-Agent": UA, _eg: 1, _ref: pageUrl }), tag: "auto", label: "تلقائي" }] };
 }
 
-async function findMirrorMovieUrl(origin, title) {
+async function movieYear(movieId) {
+  if (!movieId) return "";
+  const c = yearCache.get(movieId);
+  if (c && Date.now() - c.ts < 24 * 3600 * 1000) return c.y;
+  let y = "";
+  try {
+    const { results } = await apiSearch(String(movieId));
+    const m = (results || []).find((x) => String(x.id) === String(movieId)) || results[0];
+    y = String((m && m.release_date) || "").slice(0, 4);
+  } catch {
+    y = "";
+  }
+  yearCache.set(movieId, { ts: Date.now(), y });
+  return y;
+}
+
+async function findMirrorMovieUrl(origin, title, year) {
   const STOP = new Set(["of", "the", "a", "an", "and", "in", "el", "al", "fe", "في", "ال", "من", "لي"]);
   const words = String(title || "")
     .trim()
@@ -932,10 +950,10 @@ async function findMirrorMovieUrl(origin, title) {
     .trim()
     .split(/\s+/)
     .filter((w) => w.length > 1 && !STOP.has(w));
+  if (year) words.push(year);
   if (!words.length) return { why: "عنوان فارغ" };
   const slugRe = new RegExp(words.join("[\\s_-]+"), "i");
   const lenientRe = new RegExp("^" + words[0] + "[\\s_-]+(?:[^\\s_-]+[\\s_-]+){0,3}" + words[words.length - 1] + "(?:[\\s_-]|$)", "i");
-  const matcher = (u) => slugRe.test(u) || lenientRe.test(decodeURIComponent(u).split("/").pop());
   const cached = sitemapCache.get(origin);
   if (!cached || Date.now() - cached.ts > SITEMAP_MS) {
     let files = [];
@@ -965,8 +983,9 @@ async function findMirrorMovieUrl(origin, title) {
   }
   const box = sitemapCache.get(origin);
   const started = Date.now();
+  const hits = [];
   for (let i = 0; i < box.files.length; i += 4) {
-    if (Date.now() - started > 30000) return { why: "مهلة المسح" };
+    if (Date.now() - started > 30000) break;
     const chunk = box.files.slice(i, i + 4);
     const chunkTexts = await Promise.all(
       chunk.map(async (f) => {
@@ -983,14 +1002,58 @@ async function findMirrorMovieUrl(origin, title) {
       })
     );
     for (const t of chunkTexts) {
-      const hit = [...t.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]).find(matcher);
-      if (hit) return { url: hit };
+      for (const u of [...t.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1])) {
+        const dec = decodeURIComponent(u).split("/").pop();
+        if (!slugRe.test(dec) && !lenientRe.test(dec)) continue;
+        const ym = dec.match(/(?:^|[\s_-])(1[89]\d\d|20\d\d)(?:[\s_-]|$)/);
+        hits.push({ url: u, strict: slugRe.test(dec), year: ym ? +ym[1] : 0 });
+      }
     }
   }
+  hits.sort((a, b) => (b.strict - a.strict) || (b.year - a.year) || 0);
+  if (hits.length) return { url: hits[0].url };
+  const restHit = await restMovieScan(origin, slugRe, lenientRe, words);
+  if (restHit) return { url: restHit };
   return { why: "لا تطابق في " + box.files.length + " ملفات" };
 }
 
-async function extractMirrorServer(site, title) {
+async function restMovieScan(origin, slugRe, lenientRe, words) {
+  const key = origin + "|" + words.join(" ");
+  if (restScanCache.has(key) && Date.now() - restScanCache.get(key).ts < 6 * 3600 * 1000) {
+    const c = restScanCache.get(key);
+    return c.url || null;
+  }
+  const started = Date.now();
+  const hits = [];
+  for (let p = 1; p <= 40; p++) {
+    if (Date.now() - started > 35000) break;
+    try {
+      const r = await fetch(origin + "/wp-json/wp/v2/tvepisodes?_fields=slug&orderby=slug&order=asc&per_page=100&page=" + p, {
+        headers: { "User-Agent": UA },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!r.ok) break;
+      const arr = await r.json();
+      if (!Array.isArray(arr) || !arr.length) break;
+      for (const it of arr) {
+        const dec = decodeURIComponent(it.slug || "");
+        if (!slugRe.test(dec) && !lenientRe.test(dec)) continue;
+        const ym = dec.match(/(?:^|[\s_-])(1[89]\d\d|20\d\d)(?:[\s_-]|$)/);
+        hits.push({ url: origin + "/movies/" + it.slug + "/", strict: slugRe.test(dec), year: ym ? +ym[1] : 0 });
+      }
+      if (hits.length) break;
+    } catch {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  hits.sort((a, b) => (b.strict - a.strict) || (b.year - a.year) || 0);
+  const url = hits.length ? hits[0].url : null;
+  restScanCache.set(key, { ts: Date.now(), url });
+  return url;
+}
+
+async function extractMirrorServer(site, title, movieId) {
   const q = String(title || "").trim();
   if (!q) throw new Error("بلا عنوان");
   const origins = [site];
@@ -1017,16 +1080,30 @@ async function extractMirrorServer(site, title) {
           }
         } catch { /* جرّب خريطة الموقع */ }
       }
-      if (!pageUrl) pageUrl = await findMirrorMovieUrl(origin, q);
+      if (!pageUrl) pageUrl = await findMirrorMovieUrl(origin, q, await movieYear(movieId));
       if (!pageUrl || pageUrl.why) {
         lastErr = "لا نتيجة في " + origin + (pageUrl && pageUrl.why ? " (" + pageUrl.why + ")" : "");
         continue;
       }
       if (typeof pageUrl !== "string") pageUrl = pageUrl.url;
-      const mp = await fetch(pageUrl, { headers: { "User-Agent": UA, Referer: origin + "/" }, signal: AbortSignal.timeout(15000) });
-      if (!mp.ok) { lastErr = "صفحة الفيلم " + mp.status; continue; }
-      const mHtml = await mp.text();
-      const tokM = mHtml.match(/player_token=([A-Za-z0-9_\-\.]+)/);
+      const pageCands = [...new Set([
+        pageUrl,
+        pageUrl.replace("fasel-hd.cam", "web81118x.faselhdx.life"),
+        pageUrl.replace("fasel-hd.cam", "web8818x.faselhdx.life"),
+      ])];
+      let mHtml = null;
+      let tokM = null;
+      for (const pu of pageCands) {
+        try {
+          const pm = await fetch(pu, { headers: { "User-Agent": UA, Referer: origin + "/" }, signal: AbortSignal.timeout(15000) });
+          if (pm.ok) {
+            mHtml = await pm.text();
+            tokM = mHtml.match(/player_token=([A-Za-z0-9_\-\.]+)/);
+            if (tokM) break;
+          }
+        } catch { /* جرّب النطاق التالي */ }
+      }
+      if (!mHtml) { lastErr = "صفحة الفيلم محجوبة"; continue; }
       if (!tokM) { lastErr = "لا توكن في الصفحة"; continue; }
       const vp = await fetch(origin + "/video_player?player_token=" + tokM[1], {
         headers: { "User-Agent": UA, Referer: pageUrl },
@@ -1047,7 +1124,7 @@ async function extractMirrorServer(site, title) {
         }
       }
       if (!entries.length) { lastErr = "لا روابط صالحة"; continue; }
-      return { host: serverKey(site), name: serverName(site), links: entries };
+      return { host: serverKey(site), name: serverName(site), links: entries, src: pageUrl };
     } catch (e) {
       lastErr = String((e && e.message) || e);
     }
@@ -1061,7 +1138,7 @@ async function getMovieLinks(movieId, title) {
     .then(() => extractEgydeadServer(title))
     .catch((e) => ({ err: String((e && e.message) || e) }));
   const mirP = Promise.resolve()
-    .then(() => extractMirrorServer(MIRROR, title))
+    .then(() => extractMirrorServer(MIRROR, title, movieId))
     .catch((e) => ({ err: String((e && e.message) || e) }));
   const [apiRes, egRes, mirRes] = await Promise.allSettled([apiP, egP, mirP]);
   const egVal = egRes.status === "fulfilled" ? egRes.value : { err: String((egRes.reason && egRes.reason.message) || egRes.reason) };
@@ -1242,9 +1319,7 @@ app.get("/s/:token", async (req, res) => {
       const lines = text.split(/\r?\n/).map((line) => {
         if (line.startsWith("#") || !line.trim()) return line;
         const abs = new URL(line.trim(), r.url).toString();
-        const direct = new URL(abs).hostname.includes("acek-cdn.com");
-        if (!direct) return "/s/" + makeToken(abs, segHdrs);
-        return abs;
+        return "/s/" + makeToken(abs, segHdrs);
       });
       res.set("Content-Type", "application/vnd.apple.mpegurl");
       res.set("Access-Control-Allow-Origin", "*");

@@ -1281,12 +1281,16 @@ async function extractMirrorServer(site, title, movieId) {
       if (!mHtml) { lastErr = "صفحة الفيلم محجوبة"; continue; }
       if (!tokM) { lastErr = "لا توكن في الصفحة"; continue; }
       let vpHtml = "";
-      const vp = await fetch(origin + "/video_player?player_token=" + tokM[1], {
-        headers: { "User-Agent": UA, Referer: pageUrl },
-        signal: AbortSignal.timeout(20000),
-      });
-      if (vp.ok) vpHtml = await vp.text();
-      if (!vpHtml) vpHtml = await fetchViaJina(origin + "/video_player?player_token=" + tokM[1]);
+      const vpUrl = origin + "/video_player?player_token=" + tokM[1];
+      for (const attempt of [1, 2, 3]) {
+        const vp = await fetch(vpUrl, {
+          headers: { "User-Agent": UA, Referer: pageUrl },
+          signal: AbortSignal.timeout(20000),
+        });
+        if (vp.ok) { vpHtml = await vp.text(); break; }
+        await new Promise((r) => setTimeout(r, 2500 * attempt));
+      }
+      if (!vpHtml) vpHtml = await fetchViaJina(vpUrl);
       const urls = [...new Set([...(await execPlayerScript(vpHtml)), ...extractM3u8(vpHtml)])];
       if (!urls.length) { lastErr = "لا روابط في المشغل"; continue; }
       const entries = [];
@@ -1328,7 +1332,7 @@ async function getMovieLinks(movieId, title) {
       if (mi >= 0) servers.splice(mi + 1, 0, egVal);
       else servers.unshift(egVal);
     } else if (egVal) errs.push("ايجي ديد: " + egVal.err);
-    if (mirVal && !mirVal.err) servers.push(mirVal);
+    if (mirVal && !mirVal.err) servers.unshift(mirVal);
     else if (mirVal) errs.push("فاصل HD: " + mirVal.err);
     return { servers, errs };
   }
@@ -1406,9 +1410,9 @@ async function linksHandler(movieId, title) {
   const boxServers = [];
   const eg = got.servers.find((s) => s.host === "egydead");
   const mir = got.servers.find((s) => s.host === serverKey(MIRROR));
+  if (mir) boxServers.push(mir);
   if (merged) boxServers.push(merged);
   if (eg) boxServers.push(eg);
-  if (mir) boxServers.push(mir);
   const box = { ts: Date.now(), servers: boxServers, errs: got.errs || [] };
   if (process.env.EXTRACT_DEBUG) console.log("[watch] errs:", JSON.stringify(box.errs));
   cache.set(movieId, box);

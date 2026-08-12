@@ -499,16 +499,18 @@ function nextTry() {
 
 function sameServerNext() {
   const sv = DATA.servers[curSrvIdx];
-  for (const l of sv.links) {
+  const others = (sv.links || []).filter((l) => {
     const k = sv.name + '|' + l.url;
-    if (!failed.has(k) && l !== curLink) {
-      failed.add(k);
-      showHint('بنحاول رابط تاني من نفس السيرفر...');
-      loadLink(curSrvIdx, l, true);
-      return;
-    }
+    return !failed.has(k) && l !== curLink;
+  });
+  if (others.length) {
+    failed.add(sv.name + '|' + others[0].url);
+    showHint('بنحاول رابط تاني من نفس السيرفر...');
+    loadLink(curSrvIdx, others[0], true);
+    return;
   }
-  showHint('الروابط الحالية فيها مشكلة — جرّب جودة تانية من القائمة');
+  showHint('بنحاول سيرفر تاني...');
+  nextTry();
 }
 
 function tryResume() {
@@ -535,23 +537,41 @@ function load(src) {
   big.classList.remove('hidden');
   syncPlayIcon();
   if (Hls.isSupported()) {
-    hls = new Hls({ enableWorker: true, maxBufferLength: 30, maxMaxBufferLength: 60, startLevel: -1 });
+    hls = new Hls({ enableWorker: true, maxBufferLength: 30, maxMaxBufferLength: 60, startLevel: -1, maxRetryCount: 2, maxRetryDelay: 6000, manifestLoadingMaxRetry: 2, levelLoadingMaxRetry: 2, fragLoadingMaxRetry: 3 });
     hls.loadSource(src);
     hls.attachMedia(video);
     hls.on(Hls.Events.ERROR, (evt, data) => {
-      if (!data.fatal) return;
-      if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-        hls._f = (hls._f || 0) + 1;
-        if (hls._f >= 3) {
-          hls._f = 0;
-          if (hasPlayed) sameServerNext();
-          else nextTry();
-        } else {
-          showSpin(true);
-          hls.startLoad();
+      if (data.fatal) {
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          hls._f = (hls._f || 0) + 1;
+          if (hls._f >= 3) {
+            hls._f = 0;
+            if (hasPlayed) sameServerNext();
+            else nextTry();
+          } else {
+            showSpin(true);
+            hls.startLoad();
+          }
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
         }
-      } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-        hls.recoverMediaError();
+        return;
+      }
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && data.details === Hls.ErrorDetails.FRAG_LOAD_NETWORK_ERROR) {
+        const k = data.frag && data.frag.url;
+        if (k === hls._lastFrag) hls._fragFails = (hls._fragFails || 0) + 1;
+        else { hls._fragFails = 1; hls._lastFrag = k; }
+        if (hls._fragFails >= 3) {
+          hls._fragFails = 0;
+          const cl = hls.currentLevel;
+          if (cl > 0 && hls.levels && hls.levels.length > 1) {
+            hls.nextLevel = cl - 1;
+            const nh = hls.levels[cl - 1] && hls.levels[cl - 1].height;
+            showHint('المقطع علق — نزّلنا الجودة' + (nh ? ' (' + nh + 'p)' : ''));
+            hls.startLoad();
+          } else if (hasPlayed) sameServerNext();
+          else nextTry();
+        }
       }
     });
     hls.on(Hls.Events.LEVEL_SWITCHED, (e, d) => {

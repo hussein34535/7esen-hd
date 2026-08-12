@@ -144,20 +144,16 @@ function render(movies) {
 }
 
 let opening = false;
-async function openMovie(m) {
+function openMovie(m) {
   if (opening) return;
   opening = true;
-  st.textContent = 'جاري تجهيز الروابط (ثواني)...';
-  try {
-    const r = await fetch('/api/extract?id=' + m.id + '&title=' + encodeURIComponent(m.title));
-    const data = await r.json();
-    if (data.links && data.links.length) {
-      location.href = '/watch?title=' + encodeURIComponent(m.title) + '&id=' + m.id;
-    } else {
-      st.textContent = 'مفيش روابط شغالة لهذا الفيلم';
-    }
-  } catch (e) { st.textContent = 'خطأ في الاستخراج'; }
-  opening = false;
+  const q = '?title=' + encodeURIComponent(m.title) +
+    '&id=' + m.id +
+    '&poster=' + encodeURIComponent(posterUrl(m.poster_path)) +
+    '&year=' + encodeURIComponent((m.release_date || '').slice(0, 4)) +
+    '&rating=' + encodeURIComponent(m.vote_average ? String(m.vote_average).slice(0, 3) : '') +
+    '&overview=' + encodeURIComponent(m.overview || '');
+  location.href = '/watch' + q;
 }
 
 function esc(s) {
@@ -226,6 +222,35 @@ video { width:100%; height:100%; display:block; background:#000; outline:none; }
 @keyframes rot { to { transform:rotate(360deg); } }
 #err { display:none; text-align:center; color:var(--accent); padding:40px 0; font-size:16px; }
 #qcur { font-size:11px; color:#bbb; direction:ltr; background:rgba(255,255,255,.08); border-radius:8px; height:38px; line-height:38px; width:auto; padding:0 10px; }
+
+.hero { display:flex; gap:18px; margin:4px 0 20px; padding:14px; background:var(--card); border:1px solid var(--border); border-radius:16px; }
+.hero img { width:132px; height:198px; object-fit:cover; border-radius:12px; background:#000; flex:0 0 auto; }
+.hero .hmeta { flex:1; min-width:0; display:flex; flex-direction:column; }
+.hero .hmeta h2 { font-size:21px; font-weight:800; line-height:1.3; }
+.hero .hrow { display:flex; align-items:center; gap:10px; margin:7px 0 9px; color:var(--dim); font-size:12.5px; }
+.hero .hrow .rt { color:var(--accent); font-weight:700; font-size:11px; border:1px solid rgba(229,9,20,.4); background:rgba(229,9,20,.1); padding:3px 9px; border-radius:999px; }
+.hero .hrow .yr { background:rgba(255,255,255,.07); padding:3px 9px; border-radius:999px; }
+.hero p { color:var(--dim); font-size:13px; line-height:1.8; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+#bar { direction:ltr; touch-action:none; }
+.menu { max-height:264px; overflow-y:auto; }
+.srvbar { min-height:54px; }
+@media (max-width:720px) {
+  .wrap { padding:0 10px; margin-top:10px; }
+  .player-box { border-radius:10px; box-shadow:0 14px 44px rgba(0,0,0,.55); }
+  .controls { padding:52px 8px 8px; gap:6px; }
+  .ic { width:32px; height:32px; line-height:32px; font-size:16px; border-radius:8px; }
+  #qcur { height:32px; line-height:32px; padding:0 7px; font-size:10px; }
+  .time { font-size:10.5px; }
+  #bar { height:5px; }
+  .menu { min-width:150px; max-height:220px; }
+  .center-play { width:66px; height:66px; font-size:26px; }
+  .hero { gap:12px; padding:10px; }
+  .hero img { width:84px; height:126px; border-radius:9px; }
+  .hero .hmeta h2 { font-size:16px; }
+  .hero p { -webkit-line-clamp:2; font-size:12px; }
+  .top { padding:10px 12px; }
+  .top h1 { font-size:14px; }
+}
 </style>
 </head>
 <body>
@@ -234,6 +259,17 @@ video { width:100%; height:100%; display:block; background:#000; outline:none; }
   <h1>{{title}}</h1>
 </div>
 <div class="wrap">
+  <div class="hero" id="hero" style="display:none">
+    <img id="hposter" alt="" onerror="this.style.display='none'">
+    <div class="hmeta">
+      <h2 id="htitle"></h2>
+      <div class="hrow">
+        <span class="yr" id="hyear" style="display:none"></span>
+        <span class="rt" id="hrating" style="display:none">★</span>
+      </div>
+      <p id="hoverview" style="display:none"></p>
+    </div>
+  </div>
   <div class="load" id="load">
     <div class="ld"></div>
     <div id="loadmsg">جاري تجهيز الروابط من كل السيرفرات، لحظة واحدة...</div>
@@ -274,6 +310,10 @@ video { width:100%; height:100%; display:block; background:#000; outline:none; }
 const TITLE = {{titleJson}};
 const VID = {{vidJson}};
 const INIT = {{init}};
+const POSTER = {{posterJson}};
+const YEAR = {{yearJson}};
+const RATING = {{ratingJson}};
+const OVERVIEW = {{overviewJson}};
 let DATA = null, hls = null, curLink = null, hideTimer = null;
 let resumeAt = 0, autoplayNext = false, resumeDone = false, switching = false, scrubbing = false;
 let curSrvIdx = 0, hasPlayed = false;
@@ -295,6 +335,19 @@ const loadBox = document.getElementById('load');
 const stage = document.getElementById('stage');
 const qmenu = document.getElementById('qmenu');
 const playBtn = document.getElementById('play');
+
+(function () {
+  const hero = document.getElementById('hero');
+  if (POSTER) { document.getElementById('hposter').src = POSTER; hero.style.display = 'flex'; }
+  else if (YEAR || RATING || OVERVIEW) hero.style.display = 'flex';
+  document.getElementById('htitle').textContent = TITLE;
+  const ye = document.getElementById('hyear');
+  if (YEAR) { ye.textContent = YEAR; ye.style.display = 'inline-block'; }
+  const ra = document.getElementById('hrating');
+  if (RATING) { ra.textContent = '★ ' + RATING; ra.style.display = 'inline-block'; }
+  const ov = document.getElementById('hoverview');
+  if (OVERVIEW) { ov.textContent = OVERVIEW; ov.style.display = '-webkit-box'; }
+})();
 
 function esc(s){ return String(s).replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 function fmt(s) { if (!isFinite(s)) return '0:00'; s = Math.floor(s); const m = Math.floor(s/60), sec = s%60; return m + ':' + String(sec).padStart(2,'0'); }
@@ -1460,8 +1513,13 @@ app.get("/s/:token", async (req, res) => {
 });
 
 app.get("/watch", (req, res) => {
-  const title = String(req.query.title || "فيلم");
+  const clean = (s, len) => String(s || "").replace(/[<>"'`]/g, "").slice(0, len || 600);
+  const title = clean(req.query.title, 200) || "فيلم";
   const movieId = String(req.query.id || "");
+  const poster = clean(req.query.poster, 500);
+  const year = clean(req.query.year, 10);
+  const rating = clean(req.query.rating, 10);
+  const overview = clean(req.query.overview, 800);
   const cached = cache.get(movieId);
   const init = cached && Date.now() - cached.ts < CACHE_MS && cached.servers.length
     ? JSON.stringify(cached.servers)
@@ -1473,6 +1531,10 @@ app.get("/watch", (req, res) => {
       .replace("{{titleJson}}", JSON.stringify(title))
       .replace("{{vidJson}}", JSON.stringify(movieId))
       .replace("{{init}}", init)
+      .replace("{{posterJson}}", JSON.stringify(poster))
+      .replace("{{yearJson}}", JSON.stringify(year))
+      .replace("{{ratingJson}}", JSON.stringify(rating))
+      .replace("{{overviewJson}}", JSON.stringify(overview))
   );
 });
 

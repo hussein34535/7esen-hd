@@ -1,6 +1,6 @@
 const express = require("express");
 const { makeToken, resolveToken, resolveTokenFull } = require("../lib/tokens");
-const { extractFromPage, resolvePlayerM3u8, extractFromEgydead, extractStmrubyMaster, extractM3u8 } = require("../lib/extractor");
+const { extractFromPage, resolvePlayerM3u8, extractFromEgydead, extractStmrubyMaster, extractM3u8, extractMixdropWurl, extractMixdropFromPage } = require("../lib/extractor");
 
 const CODE = process.env.FHD_CODE || "";
 const API = process.env.FHD_API || "https://fashd.com/faselhd15/public/api/";
@@ -11,11 +11,13 @@ const BACKUPS = (process.env.FHD_BACKUPS || [
   "https://hrrejhp.com/mycimajihedv20/public/api/",
   "https://hrrejgh.com/wecima15/public/api/",
   "https://azertyquiz.com/shahed15/public/api/",
-  "https://3echk.com/mortadha/public/api/"
+  "https://3echk.com/mortadha/public/api/",
+  "https://flech.tn/egybestantoo/public/api/"
 ].join(",")).split(",").map((s) => s.trim()).filter(Boolean);
 const SITE = process.env.FHD_SITE || "https://web8818x.faselhdx.life";
 const EGYDEAD = process.env.EGYDEAD_SITE || "https://tv10.egydead.live";
-const MIRROR = process.env.FHD_MIRROR || "https://web81212x.faselhdx.life";
+const MIRROR = process.env.FHD_MIRROR || "https://web81318x.faselhdx.life";
+const AKWAM = process.env.AKWAM_SITE || "https://akwam.it";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36";
 const HEADERS = { "User-Agent": UA, "Accept-Language": "ar,en;q=0.9" };
 const CDN_HEADERS = { ...HEADERS, Referer: SITE + "/", Origin: SITE };
@@ -335,6 +337,7 @@ let resumeAt = 0, autoplayNext = false, resumeDone = false, switching = false, s
 let curSrvIdx = 0, hasPlayed = false, lastSeek = 0, coverGone = false;
 const failed = new Set();
 const video = document.getElementById('player');
+video.referrerPolicy = 'no-referrer';
 const box = document.getElementById('box');
 const err = document.getElementById('err');
 const spin = document.getElementById('spin');
@@ -587,7 +590,27 @@ function load(src) {
   video.load();
   big.classList.remove('hidden');
   syncPlayIcon();
-  if (Hls.isSupported()) {
+  if (/^mixdrop:\/\//i.test(src)) {
+    const i = src.indexOf('|');
+    const embed = i > -1 ? src.slice(11, i) : src.slice(11);
+    const ref = i > -1 ? decodeURIComponent(src.slice(i + 1)) : '';
+    fetch('/api/mixdrop?embed=' + encodeURIComponent(embed) + '&ref=' + encodeURIComponent(ref) + '&ua=' + encodeURIComponent(navigator.userAgent))
+      .then(r => r.json())
+      .then(j => {
+        if (!j.url) throw new Error(j.error || 'مفيش فيديو');
+        video.referrerPolicy = 'no-referrer';
+        video.src = j.url;
+        showSpin(false);
+        tryResume();
+      })
+      .catch(e => {
+        showSpin(false);
+        showHint('السيرفر ده مش متاح دلوقتي — بنجرب غيره...');
+        nextTry();
+      });
+    return;
+  }
+  if (Hls.isSupported() && /\.m3u8($|\?)/i.test(src)) {
     hls = new Hls({ enableWorker: true, maxBufferLength: 30, maxMaxBufferLength: 60, startLevel: -1, maxRetryCount: 2, maxRetryDelay: 6000, manifestLoadingMaxRetry: 2, levelLoadingMaxRetry: 2, fragLoadingMaxRetry: 3 });
     hls.loadSource(src);
     hls.attachMedia(video);
@@ -640,7 +663,7 @@ function load(src) {
       showSpin(false);
       tryResume();
     });
-  } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+  } else if (/\.mp4($|\?)/i.test(src) || video.canPlayType('application/vnd.apple.mpegurl')) {
     video.src = src; showSpin(false); tryResume();
   } else {
     err.style.display = 'block'; err.textContent = 'المتصفح لا يدعم HLS'; showSpin(false);
@@ -780,6 +803,7 @@ const SERVER_NAMES = {
   "3echk.com/mortadha": "مرتضى",
   "7odaeg.com/v2": "7odaeg",
   "abcdef.flech.tn/egybestantojdid": "EgyBest جديد",
+  "flech.tn/egybestantoo": "EgyBest تي إن",
   "web81118x.faselhdx.life": "فاصل HD"
 };
 
@@ -1023,6 +1047,15 @@ if (!pageUrls.length) throw new Error("لا نتيجة");
     }
   }
   if (!got) throw new Error("لا سيرفرات في الصفحة");
+  let mixdropEmbed = null;
+  try {
+    mixdropEmbed = await Promise.race([
+      Promise.resolve().then(() => findMixdropEmbed(pageUrl)),
+      new Promise((r) => setTimeout(() => r(null), 7000)),
+    ]);
+  } catch {
+    mixdropEmbed = null;
+  }
   const mr = await fetch(got.master, {
     headers: { "User-Agent": UA, Referer: got.embed, Origin: new URL(got.embed).origin },
     signal: AbortSignal.timeout(15000),
@@ -1051,9 +1084,9 @@ if (!pageUrls.length) throw new Error("لا نتيجة");
       entries.push({ url: "/s/" + makeToken(got.embed, { "User-Agent": UA, _eg: 1, _tag: tag, _w: v.w, _ref: pageUrl }), tag, label });
       if (entries.length >= 4) break;
     }
-    return { host: "egydead", name: "ايجي ديد", links: entries };
+    return { host: "egydead", name: "ايجي ديد", links: entries, mixdropEmbed, ref: pageUrl };
   }
-  return { host: "egydead", name: "ايجي ديد", links: [{ url: "/s/" + makeToken(got.embed, { "User-Agent": UA, _eg: 1, _ref: pageUrl }), tag: "auto", label: "تلقائي" }] };
+  return { host: "egydead", name: "ايجي ديد", links: [{ url: "/s/" + makeToken(got.embed, { "User-Agent": UA, _eg: 1, _ref: pageUrl }), tag: "auto", label: "تلقائي" }], mixdropEmbed, ref: pageUrl };
 }
 
 async function movieYear(movieId, title) {
@@ -1077,6 +1110,54 @@ async function movieYear(movieId, title) {
   }
   yearCache.set(key, { ts: Date.now(), y });
   return y;
+}
+
+async function akwamSearch(q) {
+  const r = await fetch(AKWAM + "/search?q=" + encodeURIComponent(q), {
+    headers: HEADERS,
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!r.ok) return [];
+  const t = await r.text();
+  return [...new Set([...t.matchAll(/href="([^"]*\/movie\/\d+\/[^"]*)"/g)].map((m) => m[1].split("&")[0].replace(/^https?:\/\/[^/]+/, "")))];
+}
+
+async function extractAkwamLinks(moviePath) {
+  const r = await fetch(AKWAM + moviePath, { headers: HEADERS, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error("akwam movie " + r.status);
+  const t = await r.text();
+  const watchLinks = [...new Set([...t.matchAll(/href="([^"]*\/watch\/\d+\/\d+\/[^"]*)"/g)].map((m) => m[1].split("&")[0].replace(/^https?:\/\/[^/]+/, "")))];
+  if (!watchLinks.length) throw new Error("لا صفحة مشاهدة");
+  const wr = await fetch(AKWAM + watchLinks[0], { headers: HEADERS, signal: AbortSignal.timeout(15000) });
+  if (!wr.ok) throw new Error("akwam watch " + wr.status);
+  const wt = await wr.text();
+  const srcs = [...wt.matchAll(/<source[^>]+src="(https?:\/\/[^"]+\.mp4[^"]*)"[^>]*/g)].map((m) => m[1]);
+  if (!srcs.length) throw new Error("لا سورس في المشغل");
+  const seen = new Set();
+  const links = [];
+  for (const u of srcs) {
+    const sizeM = u.match(/[/?&]size=(\d+)/i) || u.match(/\.(\d{3,4})p/);
+    const size = sizeM ? parseInt(sizeM[1], 10) : 0;
+    const tag = size >= 1080 ? "1080" : size >= 720 ? "720" : "auto";
+    if (seen.has(tag)) continue;
+    seen.add(tag);
+    links.push({ url: u, tag, label: size >= 1080 ? "1080p مباشر" : size >= 720 ? "720p مباشر" : "مباشر" });
+  }
+  if (!links.length) throw new Error("لا روابط");
+  return links;
+}
+
+async function akwamHandler(title) {
+  const q = String(title || "").trim();
+  if (!q) throw new Error("بلا عنوان");
+  const paths = await akwamSearch(q);
+  if (!paths.length) throw new Error("لا نتيجة في أكوام");
+  let u = paths[0];
+  const goal = q.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const exact = paths.find((p) => p.split("/").pop() === goal);
+  if (exact) u = exact;
+  const links = await extractAkwamLinks(u);
+  return { host: "akwam", name: "أكوام", links };
 }
 
 async function fetchViaJina(url) {
@@ -1303,9 +1384,9 @@ async function extractMirrorServer(site, title, movieId) {
   if (!q) throw new Error("بلا عنوان");
   const origins = [site];
   if (SITE !== site) origins.push(SITE);
-  if (site !== "https://web81212x.faselhdx.life") origins.push("https://web81212x.faselhdx.life");
-  if (site !== "https://web81118x.faselhdx.life") origins.push("https://web81118x.faselhdx.life");
-  if (site !== "https://web8818x.faselhdx.life") origins.push("https://web8818x.faselhdx.life");
+  for (const o of ["https://web81318x.faselhdx.life", "https://web81212x.faselhdx.life", "https://web81118x.faselhdx.life", "https://web8818x.faselhdx.life", "https://www.fasel-hd.cam"]) {
+    if (o !== site && !origins.includes(o)) origins.push(o);
+  }
   let lastErr = "";
   for (const origin of origins) {
     try {
@@ -1336,6 +1417,7 @@ async function extractMirrorServer(site, title, movieId) {
       if (typeof pageUrl !== "string") pageUrl = pageUrl.url;
       const pageCands = [...new Set([
         pageUrl,
+        pageUrl.replace("fasel-hd.cam", "web81318x.faselhdx.life"),
         pageUrl.replace("fasel-hd.cam", "web81118x.faselhdx.life"),
         pageUrl.replace("fasel-hd.cam", "web8818x.faselhdx.life"),
       ])];
@@ -1410,10 +1492,11 @@ async function budgeted(items, ms) {
 }
 
 async function getMovieLinks(movieId, title) {
-  const [apiRes, egRes] = await budgeted(
+  const [apiRes, egRes, akwamRes] = await budgeted(
     [
       extractApiLinks(movieId),
       Promise.resolve().then(() => extractEgydeadServer(title)),
+      Promise.resolve().then(() => akwamHandler(title)),
     ],
     9500
   );
@@ -1425,11 +1508,19 @@ async function getMovieLinks(movieId, title) {
       const mi = servers.findIndex((s) => s.host === "merged");
       if (mi >= 0) servers.splice(mi + 1, 0, egVal);
       else servers.unshift(egVal);
+      if (egVal.mixdropEmbed) servers.splice(Math.max(0, servers.indexOf(egVal) + 1), 0, { host: "mixdrop", name: "مكس دروب (مباشر)", links: [{ url: "mixdrop://" + egVal.mixdropEmbed + "|" + encodeURIComponent(egVal.ref || ""), tag: "master", label: "مباشر (يتحرك بسلاسة)" }] });
     } else if (egVal) errs.push("ايجي ديد: " + egVal.err);
+    if (akwamRes.status === "fulfilled" && akwamRes.value && !akwamRes.value.err) servers.push(akwamRes.value);
+    else if (akwamRes.status === "rejected") errs.push("أكوام: " + String((akwamRes.reason && akwamRes.reason.message) || akwamRes.reason));
     return { servers, errs };
   }
   const apiErr = String((apiRes.reason && apiRes.reason.message) || apiRes.reason);
-  if (egVal && !egVal.err) return { servers: [egVal], errs: ["API: " + apiErr] };
+  if (egVal && !egVal.err) {
+    const servers = [egVal];
+    if (egVal.mixdropEmbed) servers.push({ host: "mixdrop", name: "مكس دروب (مباشر)", links: [{ url: "mixdrop://" + egVal.mixdropEmbed + "|" + encodeURIComponent(egVal.ref || ""), tag: "master", label: "مباشر (يتحرك بسلاسة)" }] });
+    if (akwamRes.status === "fulfilled" && akwamRes.value) servers.push(akwamRes.value);
+    return { servers, errs: ["API: " + apiErr] };
+  }
   try {
     const siteLinks = await siteSearch(title);
     const pageUrl = siteLinks[0] || SITE + "/?p=" + movieId;
@@ -1554,6 +1645,25 @@ app.get("/api/mirror", async (req, res) => {
   try {
     const server = await mirrorHandler(movieId, title);
     res.json({ server });
+  } catch (e) {
+    res.status(502).json({ error: String(e.message || e) });
+  }
+});
+
+app.get("/api/mixdrop", async (req, res) => {
+  const embed = String(req.query.embed || "").slice(0, 300);
+  const ref = String(req.query.ref || "").slice(0, 500);
+  const ua = String(req.query.ua || "").slice(0, 300);
+  let host;
+  try { host = new URL(embed).hostname; } catch { host = ""; }
+  if (!/mixdrop|miixdrop|miiixdrop/i.test(host)) return res.status(400).json({ error: "رابط غير صالح" });
+  if (!/egydead/i.test(ref)) return res.status(400).json({ error: "مرجع غير صالح" });
+  if (rateLimited((req.headers["x-forwarded-for"] || req.ip || "?").split(",")[0].trim())) return res.status(429).json({ error: "تم إرسال طلبات كثيرة، انتظر دقيقة" });
+  res.set("Cache-Control", "no-store, max-age=0");
+  try {
+    const url = await extractMixdropWurl(embed, ref, ua || UA);
+    if (!url) return res.status(404).json({ error: "مفيش فيديو في السيرفر ده" });
+    res.json({ url });
   } catch (e) {
     res.status(502).json({ error: String(e.message || e) });
   }

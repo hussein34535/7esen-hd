@@ -1467,12 +1467,12 @@ async function extractMirrorServer(site, title, movieId) {
       const entries = [];
       const seen = new Set();
       for (const u of urls) {
-        const tag = u.includes("master") ? "master" : u.includes("1080") ? "1080" : u.includes("720") ? "720" : u.includes("480") ? "480" : "360";
+        const tag = u.includes("master") ? "auto" : u.includes("1080") ? "1080" : u.includes("720") ? "720" : u.includes("480") ? "480" : "360";
         if (seen.has(tag)) continue;
         seen.add(tag);
         const tok = makeToken(u, { "User-Agent": UA, Referer: origin + "/", Origin: origin });
         if (await verifyM3u8(resolveToken(tok), { Referer: origin + "/", Origin: origin })) {
-          entries.push({ url: "/s/" + tok, tag, label: tag === "master" ? "جودة تلقائية (master)" : tag + "p" });
+          entries.push({ url: "/s/" + tok, tag, label: tag === "auto" ? "جودة تلقائية (master)" : tag + "p" });
         }
       }
       if (!entries.length) { lastErr = "لا روابط صالحة"; continue; }

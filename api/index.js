@@ -1124,13 +1124,31 @@ async function movieYear(movieId, title) {
 }
 
 async function akwamSearch(q) {
-  const r = await fetch(AKWAM + "/search?q=" + encodeURIComponent(q), {
-    headers: HEADERS,
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!r.ok) return [];
-  const t = await r.text();
-  return [...new Set([...t.matchAll(/href="([^"]*\/movie\/\d+\/[^"]*)"/g)].map((m) => m[1].split("&")[0].replace(/^https?:\/\/[^/]+/, "")))];
+  const queries = [q];
+  const reduced = String(q).trim().replace(/\s*\(?\d{4}\)?$/, "").replace(/\s+(2|two|ii|iii|iv|v|ثاني|تاني|٢|3|three|iii|4|four|iv|5|five|v)\s*$/i, "");
+  if (reduced && reduced !== q) queries.push(reduced);
+  if (!queries[1]) {
+    const words = String(q).trim().split(/\s+/).slice(0, 2).join(" ");
+    if (words && words !== q) queries.push(words);
+  }
+  const seen = new Set();
+  for (const query of queries) {
+    try {
+      const r = await fetch(AKWAM + "/search?q=" + encodeURIComponent(query), {
+        headers: HEADERS,
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!r.ok) continue;
+      const t = await r.text();
+      const paths = [...t.matchAll(/href="([^"]*\/movie\/\d+\/[^"]*)"/g)].map((m) => m[1].split("&")[0].replace(/^https?:\/\/[^/]+/, ""));
+      if (!paths.length) continue;
+      for (const p of paths) if (!seen.has(p)) seen.add(p);
+      break;
+    } catch {
+      continue;
+    }
+  }
+  return [...seen];
 }
 
 async function extractAkwamLinks(moviePath) {
@@ -1165,8 +1183,15 @@ async function akwamHandler(title) {
   if (!paths.length) throw new Error("لا نتيجة في أكوام");
   let u = paths[0];
   const goal = q.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  const exact = paths.find((p) => p.split("/").pop() === goal);
-  if (exact) u = exact;
+  const goalWords = goal.split("-").filter((w) => w.length > 2);
+  const good = paths.filter((p) => {
+    const slug = p.split("/").pop();
+    return slug === goal || goalWords.some((w) => slug.includes(w));
+  });
+  if (good.length) u = good[0];
+  else if (paths[0] && q !== q.replace(/\s*\(?\d{4}\)?$/, "").replace(/\s+(2|two|ii|iii|iv|v|ثاني|تاني|٢|3|three|4|four|5|five)\s*$/i, "")) {
+    throw new Error("لا نتيجة في أكوام");
+  }
   const links = await extractAkwamLinks(u);
   return { host: "akwam", name: "أكوام", links };
 }

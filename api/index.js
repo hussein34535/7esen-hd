@@ -1,6 +1,6 @@
 const express = require("express");
 const { makeToken, resolveToken, resolveTokenFull } = require("../lib/tokens");
-const { extractFromPage, resolvePlayerM3u8, extractFromEgydead, extractStmrubyMaster, extractM3u8, extractMixdropWurl, extractMixdropFromPage } = require("../lib/extractor");
+const { extractFromPage, fetchEgydeadPage, resolvePlayerM3u8, extractFromEgydeadHtml, findMixdropEmbedInHtml, extractStmrubyMaster, extractM3u8, extractMixdropWurl } = require("../lib/extractor");
 
 const CODE = process.env.FHD_CODE || "";
 const API = process.env.FHD_API || "https://fashd.com/faselhd15/public/api/";
@@ -1050,7 +1050,8 @@ if (!pageUrls.length) throw new Error("لا نتيجة");
   for (const u of pageUrls) {
     pageUrl = u;
     try {
-      const g = await extractFromEgydead(u);
+      const body = await fetchEgydeadPage(u);
+      const g = await extractFromEgydeadHtml(body, u);
       if (g) { got = g; break; }
     } catch {
       /* جرّب الصفحة التالية */
@@ -1058,15 +1059,13 @@ if (!pageUrls.length) throw new Error("لا نتيجة");
   }
   if (!got) throw new Error("لا سيرفرات في الصفحة");
   let mixdropEmbed = null;
-  for (let attempt = 0; attempt < 2 && !mixdropEmbed; attempt++) {
-    try {
-      mixdropEmbed = await Promise.race([
-        Promise.resolve().then(() => findMixdropEmbed(pageUrl)),
-        new Promise((r) => setTimeout(() => r(null), 12000)),
-      ]);
-    } catch {
-      mixdropEmbed = null;
-    }
+  try {
+    mixdropEmbed = await Promise.race([
+      Promise.resolve().then(() => findMixdropEmbedInHtml(got._pageHtml)),
+      new Promise((r) => setTimeout(() => r(null), 6000)),
+    ]);
+  } catch {
+    mixdropEmbed = null;
   }
   const mr = await fetch(got.master, {
     headers: { "User-Agent": UA, Referer: got.embed, Origin: new URL(got.embed).origin },

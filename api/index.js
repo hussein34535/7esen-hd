@@ -592,7 +592,7 @@ function load(src) {
   syncPlayIcon();
   if (/^mixdrop:\/\//i.test(src)) {
     const i = src.indexOf('|');
-    const embed = i > -1 ? src.slice(11, i) : src.slice(11);
+    const embed = i > -1 ? src.slice(10, i) : src.slice(10);
     const ref = i > -1 ? decodeURIComponent(src.slice(i + 1)) : '';
     fetch('/api/mixdrop?embed=' + encodeURIComponent(embed) + '&ref=' + encodeURIComponent(ref) + '&ua=' + encodeURIComponent(navigator.userAgent))
       .then(r => r.json())
@@ -1680,7 +1680,8 @@ app.get("/api/mixdrop", async (req, res) => {
   try {
     const url = await extractMixdropWurl(embed, ref, ua || UA);
     if (!url) return res.status(404).json({ error: "مفيش فيديو في السيرفر ده" });
-    res.json({ url });
+    const tok = makeToken(url, { "User-Agent": ua || UA, Referer: "https://mixdrop.top/" });
+    res.json({ url: "/s/" + tok });
   } catch (e) {
     res.status(502).json({ error: String(e.message || e) });
   }
@@ -1722,8 +1723,31 @@ app.get("/s/:token", async (req, res) => {
     }
     let r = await fetch(src, { headers: fh, signal: AbortSignal.timeout(30000) });
     if (!r.ok) return res.status(502).end();
-    let body = Buffer.from(await r.arrayBuffer());
     const ct = r.headers.get("content-type") || "";
+    let body;
+    let ranged = false;
+    const range = req.headers.range;
+    if (range) {
+      const rr = await fetch(src, { headers: { ...fh, Range: range }, signal: AbortSignal.timeout(60000) });
+      if (rr.ok && rr.status === 206) {
+        r = rr;
+        ranged = true;
+        res.status(206);
+        const cr = r.headers.get("content-range");
+        const cl = r.headers.get("content-length");
+        if (cr) res.set("Content-Range", cr);
+        if (cl) res.set("Content-Length", cl);
+      }
+    }
+    body = ranged ? null : Buffer.from(await r.arrayBuffer());
+    if (ranged) {
+      res.set("Content-Type", String(r.url).includes(".ts") ? "video/mp2t" : ct || "application/octet-stream");
+      res.set("Access-Control-Allow-Origin", "*");
+      res.set("Cache-Control", "no-cache");
+      res.set("Accept-Ranges", "bytes");
+      const { Readable } = require("stream");
+      return Readable.fromWeb(r.body).pipe(res);
+    }
     const isPlaylist = body.subarray(0, 7).toString() === "#EXTM3U" || String(r.url).includes("m3u8") || ct.includes("mpegurl") || ct.includes("playlist");
     if (isPlaylist) {
       let text = body.toString("utf8");

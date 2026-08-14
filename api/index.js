@@ -1183,16 +1183,23 @@ async function akwamHandler(title) {
   if (!paths.length) throw new Error("لا نتيجة في أكوام");
   let u = paths[0];
   const goal = q.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  const goalWords = goal.split("-").filter((w) => w.length > 2);
+  const last = goal.split("-").pop();
+  const isYear = /^(19|20)\d{2}$/.test(last);
+  const isNum = /^\d{1,2}$/.test(last);
+  const goalWords = goal.split("-").filter((w) => !/^(19|20)\d{2}$/.test(w) && w.length > 2);
   const good = paths.filter((p) => {
-    const slug = p.split("/").pop();
-    return slug === goal || goalWords.some((w) => slug.includes(w));
+    const slug = p.split("/").pop().toLowerCase();
+    if (slug === goal) return true;
+    if (isNum) return new RegExp("(^|-)(" + last + ")(-|$)").test(slug);
+    let pos = -1;
+    for (const w of goalWords) {
+      pos = slug.indexOf(w, pos + 1);
+      if (pos === -1) return false;
+    }
+    return true;
   });
-  if (good.length) u = good[0];
-  else if (paths[0] && q !== q.replace(/\s*\(?\d{4}\)?$/, "").replace(/\s+(2|two|ii|iii|iv|v|ثاني|تاني|٢|3|three|4|four|5|five)\s*$/i, "")) {
-    throw new Error("لا نتيجة في أكوام");
-  }
-  const links = await extractAkwamLinks(u);
+  if (!good.length) throw new Error("لا نتيجة في أكوام");
+  u = good[0];
   return { host: "akwam", name: "أكوام", links };
 }
 

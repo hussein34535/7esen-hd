@@ -1545,7 +1545,7 @@ async function getMovieLinks(movieId, title) {
   else if (siteRes.status === "rejected") errs.push("موقع فاصل: " + String((siteRes.reason && siteRes.reason.message) || siteRes.reason));
   if (egVal && !egVal.err) {
     servers.push(egVal);
-    if (egVal.mixdropEmbed) servers.push({ host: "mixdrop", name: "مكس دروب (مباشر)", links: [{ url: "mixdrop://" + egVal.mixdropEmbed + "|" + encodeURIComponent(egVal.ref || ""), tag: "master", label: "مباشر (يتحرك بسلاسة)" }] });
+    if (egVal.mixdropEmbed) servers.push({ host: "mixdrop", name: "مكس دروب (مباشر)", links: [{ url: "mixdrop://" + egVal.mixdropEmbed + "|" + encodeURIComponent(egVal.ref || ""), tag: "direct", label: "مباشر (يتحرك بسلاسة)" }] });
   } else if (egVal) errs.push("ايجي ديد: " + egVal.err);
   if (akwamRes.status === "fulfilled" && akwamRes.value && !akwamRes.value.err) servers.push(akwamRes.value);
   else if (akwamRes.status === "rejected") errs.push("أكوام: " + String((akwamRes.reason && akwamRes.reason.message) || akwamRes.reason));
@@ -1587,7 +1587,7 @@ app.get("/api/search", async (req, res) => {
   }
 });
 
-const MERGE_ORDER = ["auto", "1080", "720", "480", "360"];
+const MERGE_ORDER = ["direct", "auto", "1080", "720", "480", "360"];
 
 function mergeServers(servers) {
   const byTag = new Map();

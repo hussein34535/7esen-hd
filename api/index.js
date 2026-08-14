@@ -869,14 +869,24 @@ async function getApiToken(base) {
 }
 
 async function apiDetail(id, base) {
-  const tok = await getApiToken(base);
-  const r = await fetch(base + "media/detail/" + encodeURIComponent(id) + "/" + CODE, {
-    headers: { ...HEADERS, Authorization: "Bearer " + tok },
-    signal: AbortSignal.timeout(20000),
-  });
-  if (!r.ok) throw new Error("detail " + r.status);
-  const j = await r.json();
-  return (j.videos || []).filter((v) => v && v.link && v.status === 1 && !v.downloadonly);
+  let tok = null;
+  try { tok = await getApiToken(base); } catch { /* التوكن اختياري */ }
+  const url = base + "media/detail/" + encodeURIComponent(id) + "/" + CODE;
+  const run = async (h) => {
+    const r = await fetch(url, { headers: h, signal: AbortSignal.timeout(20000) });
+    if (!r.ok) throw new Error("detail " + r.status);
+    const j = await r.json();
+    return (j.videos || []).filter((v) => v && v.link && v.status === 1 && !v.downloadonly);
+  };
+  if (!tok) return run({ ...HEADERS });
+  try {
+    return await run({ ...HEADERS, Authorization: "Bearer " + tok });
+  } catch (e) {
+    if (/detail (404|401|403)/.test(String(e.message || ""))) {
+      try { return await run({ ...HEADERS }); } catch { }
+    }
+    throw e;
+  }
 }
 
 async function resolveEmbed(pageUrl, opts) {
@@ -1048,13 +1058,15 @@ if (!pageUrls.length) throw new Error("لا نتيجة");
   }
   if (!got) throw new Error("لا سيرفرات في الصفحة");
   let mixdropEmbed = null;
-  try {
-    mixdropEmbed = await Promise.race([
-      Promise.resolve().then(() => findMixdropEmbed(pageUrl)),
-      new Promise((r) => setTimeout(() => r(null), 7000)),
-    ]);
-  } catch {
-    mixdropEmbed = null;
+  for (let attempt = 0; attempt < 2 && !mixdropEmbed; attempt++) {
+    try {
+      mixdropEmbed = await Promise.race([
+        Promise.resolve().then(() => findMixdropEmbed(pageUrl)),
+        new Promise((r) => setTimeout(() => r(null), 12000)),
+      ]);
+    } catch {
+      mixdropEmbed = null;
+    }
   }
   const mr = await fetch(got.master, {
     headers: { "User-Agent": UA, Referer: got.embed, Origin: new URL(got.embed).origin },
@@ -1491,49 +1503,55 @@ async function budgeted(items, ms) {
   return out;
 }
 
+async function siteFromTitle(title, movieId) {
+  const siteLinks = await siteSearch(title);
+  const pageUrl = siteLinks[0] || SITE + "/?p=" + movieId;
+  const m3u8s = await extractFromPage(pageUrl);
+  if (!m3u8s.length) throw new Error("لا روابط في الصفحة");
+  let links = [];
+  for (const l of buildLinks(m3u8s)) {
+    const tok = l.url.split("/").pop();
+    const ok = await Promise.race([
+      verifyM3u8(resolveToken(tok)).then(Boolean).catch(() => false),
+      new Promise((r) => setTimeout(() => r(false), 3500)),
+    ]);
+    if (ok) links.push(l);
+    if (links.length >= 2) break;
+  }
+  if (!links.length) links = buildLinks(m3u8s).slice(0, 3);
+  return { host: serverKey(SITE), name: serverName(SITE), links };
+}
+
 async function getMovieLinks(movieId, title) {
-  const [apiRes, egRes, akwamRes] = await budgeted(
+  const slow = (ms, name) => new Promise((_, rej) => setTimeout(() => rej(new Error(name + " بطيء")), ms));
+  const [siteRes, egRes, akwamRes, apiRes] = await budgeted(
     [
-      extractApiLinks(movieId),
+      Promise.resolve().then(() => siteFromTitle(title, movieId)),
       Promise.resolve().then(() => extractEgydeadServer(title)),
       Promise.resolve().then(() => akwamHandler(title)),
+      Promise.race([extractApiLinks(movieId), slow(4500, "API")]),
     ],
-    9500
+    16000
   );
   const egVal = egRes.status === "fulfilled" ? egRes.value : { err: String((egRes.reason && egRes.reason.message) || egRes.reason) };
-  if (apiRes.status === "fulfilled") {
-    const servers = apiRes.value.servers;
-    const errs = apiRes.value.errs;
-    if (egVal && !egVal.err) {
-      const mi = servers.findIndex((s) => s.host === "merged");
-      if (mi >= 0) servers.splice(mi + 1, 0, egVal);
-      else servers.unshift(egVal);
-      if (egVal.mixdropEmbed) servers.splice(Math.max(0, servers.indexOf(egVal) + 1), 0, { host: "mixdrop", name: "مكس دروب (مباشر)", links: [{ url: "mixdrop://" + egVal.mixdropEmbed + "|" + encodeURIComponent(egVal.ref || ""), tag: "master", label: "مباشر (يتحرك بسلاسة)" }] });
-    } else if (egVal) errs.push("ايجي ديد: " + egVal.err);
-    if (akwamRes.status === "fulfilled" && akwamRes.value && !akwamRes.value.err) servers.push(akwamRes.value);
-    else if (akwamRes.status === "rejected") errs.push("أكوام: " + String((akwamRes.reason && akwamRes.reason.message) || akwamRes.reason));
-    return { servers, errs };
+  const servers = [];
+  const errs = [];
+  if (apiRes.status === "fulfilled" && apiRes.value) {
+    servers.push(...apiRes.value.servers);
+    errs.push(...apiRes.value.errs);
+  } else if (apiRes.status === "rejected") {
+    errs.push("API: " + String((apiRes.reason && apiRes.reason.message) || apiRes.reason));
   }
-  const apiErr = String((apiRes.reason && apiRes.reason.message) || apiRes.reason);
+  if (siteRes.status === "fulfilled" && siteRes.value) servers.push(siteRes.value);
+  else if (siteRes.status === "rejected") errs.push("موقع فاصل: " + String((siteRes.reason && siteRes.reason.message) || siteRes.reason));
   if (egVal && !egVal.err) {
-    const servers = [egVal];
+    servers.push(egVal);
     if (egVal.mixdropEmbed) servers.push({ host: "mixdrop", name: "مكس دروب (مباشر)", links: [{ url: "mixdrop://" + egVal.mixdropEmbed + "|" + encodeURIComponent(egVal.ref || ""), tag: "master", label: "مباشر (يتحرك بسلاسة)" }] });
-    if (akwamRes.status === "fulfilled" && akwamRes.value) servers.push(akwamRes.value);
-    return { servers, errs: ["API: " + apiErr] };
-  }
-  try {
-    const siteLinks = await siteSearch(title);
-    const pageUrl = siteLinks[0] || SITE + "/?p=" + movieId;
-    const m3u8s = await extractFromPage(pageUrl);
-    const links = [];
-    for (const l of buildLinks(m3u8s)) {
-      const tok = l.url.split("/").pop();
-      if (await verifyM3u8(resolveToken(tok))) links.push(l);
-    }
-    return { servers: [{ host: serverKey(SITE), name: serverName(SITE), links }], errs: ["API: " + apiErr] };
-  } catch (e) {
-    throw new Error("API: " + apiErr + " | site: " + String(e.message || e));
-  }
+  } else if (egVal) errs.push("ايجي ديد: " + egVal.err);
+  if (akwamRes.status === "fulfilled" && akwamRes.value && !akwamRes.value.err) servers.push(akwamRes.value);
+  else if (akwamRes.status === "rejected") errs.push("أكوام: " + String((akwamRes.reason && akwamRes.reason.message) || akwamRes.reason));
+  if (!servers.length) throw new Error("كل المصادر فشلت: " + errs.slice(0, 5).join(" | "));
+  return { servers, errs };
 }
 
 async function mirrorHandler(movieId, title) {

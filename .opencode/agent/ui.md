@@ -1,6 +1,6 @@
 ---
 description: وكيل الواجهات في 7esen-hd — يعدّل templates/ (index.html, watch.html) والـ CSS/JS المضمّن، مع الحفاظ على placeholders الثمانية واتجاه RTL.
-mode: subagent
+mode: all
 temperature: 0.2
 permission:
   edit:

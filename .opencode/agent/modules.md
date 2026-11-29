@@ -1,6 +1,6 @@
 ---
 description: وكيل الوحدات في 7esen-hd — يعدّل lib/ فقط (extractor, tokens, cache, egyfilm, genral, oscartv) مع الحفاظ على التصديرات المقفولة بالاختبارات.
-mode: subagent
+mode: all
 temperature: 0.1
 permission:
   edit:

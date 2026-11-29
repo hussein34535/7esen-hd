@@ -1,6 +1,6 @@
 ---
 description: وكيل طبقة API/الإنتاج في 7esen-hd — يعدّل api/index.js فقط (المسارات، الوسائط، الأوزان، الردود، rewrites المرتبطة). استخدمه لأي تغيير في السلوك الإنتاجي أو معالجة الطلبات.
-mode: subagent
+mode: all
 temperature: 0.1
 permission:
   edit:

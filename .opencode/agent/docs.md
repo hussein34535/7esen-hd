@@ -1,6 +1,6 @@
 ---
 description: وكيل التوثيق في 7esen-hd — يعدّل docs/ وAGENTS.md وREADME.md فقط، ويسجّل الحقائق والثغرات والتغييرات المعمارية بدقة.
-mode: subagent
+mode: all
 temperature: 0.1
 permission:
   edit:

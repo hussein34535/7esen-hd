@@ -1,6 +1,6 @@
 ---
 description: وكيل الاختبارات في 7esen-hd — يضيف/يعاير tests/ فقط، يشغّل run-all، ويمنع تلاعب الاختبارات لإخفاء أخطاء الكود.
-mode: subagent
+mode: all
 temperature: 0.1
 permission:
   edit:

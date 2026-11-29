@@ -1,6 +1,6 @@
 ---
 description: مراجع 7esen-hd للقراءة فقط — يفحص الفروقات مقابل AGENTS.md وARCHITECTURE وAUDIT، يشغّل الاختبارات، ويصدر حكمًا دون تعديل أي ملف.
-mode: subagent
+mode: all
 temperature: 0.1
 permission:
   edit:

@@ -61,13 +61,17 @@ node tests/run-all.js             # من جذر المشروع؛ المطلوب:
 
 ## 6) الوكلاء المتاحون (`.opencode/agent/`)
 
-| الوكيل | نطاق التعديل | متى يُستدعى |
-|---|---|---|
-| `api` | `api/**` | مسارات، وسائط، أوزان، ردود، سلوك إنتاجي |
-| `modules` | `lib/**` | extractor / tokens / cache / السكرابرز |
-| `ui` | `templates/**` | الصفحة الرئيسية والمشغّل وRTL |
-| `tests` | `tests/**` | إضافة/معايرة اختبارات وتشغيل السويت |
-| `docs` | `docs/**`, `AGENTS.md`, `README.md` | تسجيل الحقائق والثغرات والمعمارية |
-| `reviewer` | لا يعدّل شيئًا | مراجعة فروقات قبل الرفع وإصدار حكم |
+التقسيم داخلي حسب الأنظمة لا حسب المجلدات: كل وكيل يملك مسارًا كاملًا من الطلب إلى النتيجة.
 
-نداء الوكيل صاحب النطاق فقط؛ عند الحاجة لتغيير خارج النطاق يُذكر كاعتماد في التقرير ولا يُنفَّذ. `reviewer` للقراءة فقط ويشغّل الاختبارات بنفسه.
+| الوكيل | النظام الداخلي | الملفات/الدوال |
+|---|---|---|
+| `sources` | محولات المصادر والبحث المجمّع | `lib/egyfilm|genral|oscartv.js` + `apiSearch, siteSearch, akwamSearch, searchRankResults, SERVER_NAMES` |
+| `links` | من معرّف الفيلم إلى روابط تعمل | `lib/extractor.js` + `linksHandler, mergeServers, extract*Server, akwamHandler, mirror scan` |
+| `stream` | الوسيط `/s/:token` والتوكنات | `lib/tokens.js`, `lib/cache.js`, `servePlaylist`, توكنات الـ segments |
+| `web` | الصفحات والقوالب | `templates/**`, `public/**`, هاندلرات `/`, `/watch`, `/404` |
+| `platform` | النشر والحدود والحماية | `vercel.json`, `/api/health`, `rateLimit`, catch-all, عقد env |
+| `tests` | الاختبارات | `tests/**` |
+| `docs` | التوثيق | `docs/**`, `AGENTS.md`, `README.md` |
+| `reviewer` | مراجعة فقط | لا يعدّل شيئًا |
+
+`api/index.js` **ملف مشترك**: كل وكيل يعدّل دالته/قسمه فقط، بلا إعادة تنسيق أو نقل كود. تغيير عقد دالة يستخدمها وكيل آخر يُذكر كاعتماد متقاطع في التقرير. `reviewer` يشغّل الاختبارات ويصدر حكمًا ولا يصلح شيئًا.
